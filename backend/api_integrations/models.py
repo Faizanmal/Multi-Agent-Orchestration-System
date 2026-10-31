@@ -1,11 +1,10 @@
 import logging
 import uuid
 
+from authentication.encryption_utils import encryption_util
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import models
-
-from authentication.encryption_utils import encryption_util
 
 logger = logging.getLogger(__name__)
 User = get_user_model()

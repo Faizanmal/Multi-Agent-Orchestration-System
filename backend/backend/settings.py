@@ -68,7 +68,9 @@ if _IS_CLOUD_RUN:
 
 # Security settings for deployment (LB terminates TLS on Cloud Run / GCLB)
 _default_ssl_redirect = "False" if _IS_CLOUD_RUN else str(not DEBUG)
-SECURE_SSL_REDIRECT = os.getenv("SECURE_SSL_REDIRECT", _default_ssl_redirect).lower() in (
+SECURE_SSL_REDIRECT = os.getenv(
+    "SECURE_SSL_REDIRECT", _default_ssl_redirect
+).lower() in (
     "true",
     "1",
     "yes",
@@ -248,7 +250,9 @@ def _build_databases():
     if database_url.startswith(("postgres://", "postgresql://")):
         parsed = urlparse(database_url)
         # Strip query from path (e.g. /dbname?sslmode=require)
-        db_name = unquote((parsed.path or "/").lstrip("/").split("?")[0]) or "multi_agent_db"
+        db_name = (
+            unquote((parsed.path or "/").lstrip("/").split("?")[0]) or "multi_agent_db"
+        )
         host = cloudsql_host or parsed.hostname or "localhost"
         port = "" if host.startswith("/") else str(parsed.port or 5432)
         return {
@@ -538,7 +542,9 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 100 * 1024 * 1024  # 100MB
 
 # Logging — console-only on Cloud Run / containers (ephemeral FS)
 _log_handlers = ["console"]
-_log_to_file = os.getenv("LOG_TO_FILE", "False" if (_IS_CLOUD_RUN or not DEBUG) else "True").lower() in (
+_log_to_file = os.getenv(
+    "LOG_TO_FILE", "False" if (_IS_CLOUD_RUN or not DEBUG) else "True"
+).lower() in (
     "true",
     "1",
     "yes",

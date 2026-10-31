@@ -115,7 +115,9 @@ class VisualWorkflowExecutor:
                 continue
 
             visits_without_progress = 0
-            batch_nodes = [self.node_map[nid] for nid in batch_ids if nid in self.node_map]
+            batch_nodes = [
+                self.node_map[nid] for nid in batch_ids if nid in self.node_map
+            ]
             for nid in batch_ids:
                 ready.discard(nid)
 
@@ -148,15 +150,21 @@ class VisualWorkflowExecutor:
                 current_node = self.node_map[node_id]
                 for edge in self.outgoing_edges.get(node_id, []):
                     target_id = edge.get("target")
-                    if not target_id or target_id in completed_nodes or target_id in skipped_nodes:
+                    if (
+                        not target_id
+                        or target_id in completed_nodes
+                        or target_id in skipped_nodes
+                    ):
                         continue
                     if current_node.get("data", {}).get("nodeType") == "condition":
                         condition_met = bool(outcome.get("condition_met", False))
                         handle = str(edge.get("sourceHandle") or "").lower()
-                        if handle in ("true", "false"):
-                            if handle != str(condition_met).lower():
-                                skipped_nodes.add(target_id)
-                                continue
+                        if (
+                            handle in ("true", "false")
+                            and handle != str(condition_met).lower()
+                        ):
+                            skipped_nodes.add(target_id)
+                            continue
                     ready.add(target_id)
 
         status = (
@@ -245,7 +253,11 @@ class VisualWorkflowExecutor:
             else:
                 agent_type = "orchestrator"
 
-        task_desc = data.get("description") or data.get("prompt") or "Analyse the provided context."
+        task_desc = (
+            data.get("description")
+            or data.get("prompt")
+            or "Analyse the provided context."
+        )
         system_prompt = data.get("system_prompt") or data.get("systemPrompt")
         enabled_tools = data.get("enabled_tools") or data.get("enabledTools")
         context_payload = {
@@ -274,7 +286,10 @@ class VisualWorkflowExecutor:
             or ""
         )
         if not expression:
-            return {"condition_met": True, "details": "Empty condition defaults to true"}
+            return {
+                "condition_met": True,
+                "details": "Empty condition defaults to true",
+            }
 
         try:
             met = bool(self._eval_expression(str(expression), self.context))
@@ -333,7 +348,11 @@ class VisualWorkflowExecutor:
                 return value[key]
             if isinstance(node, ast.Attribute):
                 value = _eval(node.value)
-                return getattr(value, node.attr) if not isinstance(value, dict) else value[node.attr]
+                return (
+                    getattr(value, node.attr)
+                    if not isinstance(value, dict)
+                    else value[node.attr]
+                )
             raise ValueError(f"Unsupported expression: {ast.dump(node)}")
 
         return _eval(tree)

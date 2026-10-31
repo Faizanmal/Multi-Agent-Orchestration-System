@@ -1,6 +1,8 @@
 import json
 import logging
 
+from agents.services.groq_service import GroqService
+from agents.services.multimodal_processor import MultiModalProcessor
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.utils import timezone
@@ -9,9 +11,6 @@ from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
-
-from agents.services.groq_service import GroqService
-from agents.services.multimodal_processor import MultiModalProcessor
 
 from .catalog import seed_default_ai_models
 from .coordination import get_coordination_service

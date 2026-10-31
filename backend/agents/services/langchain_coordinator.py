@@ -152,8 +152,12 @@ def execute_agent_task(
     """
     try:
         ctx = json.loads(context_json) if context_json else {}
-        system_prompt_override = ctx.pop("system_prompt", None) if isinstance(ctx, dict) else None
-        enabled_tools = ctx.pop("enabled_tools", None) if isinstance(ctx, dict) else None
+        system_prompt_override = (
+            ctx.pop("system_prompt", None) if isinstance(ctx, dict) else None
+        )
+        enabled_tools = (
+            ctx.pop("enabled_tools", None) if isinstance(ctx, dict) else None
+        )
         if enabled_tools is not None:
             task_description = (
                 f"{task_description}\n\n[Enabled tools: "

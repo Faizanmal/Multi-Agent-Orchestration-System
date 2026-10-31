@@ -106,9 +106,7 @@ class WorkflowTemplateViewSet(viewsets.ModelViewSet):
             )
             result = executor.execute()
         except WorkflowExecutionError as e:
-            return Response(
-                {"error": str(e)}, status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:  # noqa: BLE001
             return Response(
                 {"error": f"Execution failed: {e}"},
@@ -217,7 +215,9 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
                         execution.completed_at - execution.started_at
                     ).total_seconds() * 1000
                 agent = (
-                    Agent.objects.filter(owner=request.user).order_by("-created_at").first()
+                    Agent.objects.filter(owner=request.user)
+                    .order_by("-created_at")
+                    .first()
                     if getattr(request.user, "is_authenticated", False)
                     else None
                 )
@@ -233,7 +233,7 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
                             "nodes_executed": result.get("nodes_executed", 0),
                         },
                     )
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
             execution.save()
 

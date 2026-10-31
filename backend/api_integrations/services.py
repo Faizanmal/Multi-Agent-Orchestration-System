@@ -2,9 +2,8 @@
 
 import logging
 
-from django.contrib.auth import get_user_model
-
 from agents.models import Agent, AgentStatus
+from django.contrib.auth import get_user_model
 
 from .models import APIIntegration
 from .registry import IntegrationToolRegistry

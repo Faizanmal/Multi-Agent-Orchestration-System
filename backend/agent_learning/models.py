@@ -1,8 +1,7 @@
 import uuid
 
-from django.db import models
-
 from agents.models import Agent, Session
+from django.db import models
 
 
 class LearningAlgorithm(models.TextChoices):

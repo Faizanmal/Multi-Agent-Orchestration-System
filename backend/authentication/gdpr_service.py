@@ -143,8 +143,9 @@ class GDPRComplianceService:
             Complete user data export
         """
         from agents.models import Agent, Session
-        from authentication.models import UserDataExport
         from Multi_model_Intelligence.models import ModelExecution
+
+        from authentication.models import UserDataExport
 
         try:
             user = User.objects.get(id=user_id)
@@ -220,8 +221,9 @@ class GDPRComplianceService:
             Deletion summary
         """
         from agents.models import Agent, Session
-        from authentication.models import UserDeletionLog
         from Multi_model_Intelligence.models import ModelExecution
+
+        from authentication.models import UserDeletionLog
 
         try:
             user = User.objects.get(id=user_id)
