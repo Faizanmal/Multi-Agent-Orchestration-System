@@ -86,7 +86,7 @@ jobs:
     - name: Set up Node.js
       uses: actions/setup-node@v7
       with:
-        node-version: '20'
+        node-version: '22'
     
     - name: Cache Node modules
       uses: actions/cache@v6
@@ -149,7 +149,7 @@ jobs:
     - name: Set up Node.js
       uses: actions/setup-node@v7
       with:
-        node-version: '20'
+        node-version: '22'
     
     - name: Install backend dependencies
       run: |

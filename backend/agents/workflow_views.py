@@ -1,4 +1,4 @@
-from datetime import timezone
+from datetime import UTC
 
 # backend/agents/workflow_views.py
 """
@@ -222,7 +222,7 @@ class WorkflowViewSet(viewsets.ViewSet):
             from datetime import datetime
 
             execution_id = (
-                f"{workflow_id}_{int(datetime.now(timezone.utc).timestamp())}"
+                f"{workflow_id}_{int(datetime.now(UTC).timestamp())}"
             )
 
             # Start workflow in background

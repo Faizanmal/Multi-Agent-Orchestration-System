@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 Improved WebSocket Consumer with Enhanced Stability
@@ -6,7 +5,7 @@ Improved WebSocket Consumer with Enhanced Stability
 import asyncio
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
@@ -68,7 +67,7 @@ class ImprovedAgentConsumer(AsyncWebsocketConsumer):
                     {
                         "type": "connection_established",
                         "session_id": self.session_id,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "timestamp": datetime.now(UTC).isoformat(),
                         "message": "Connected successfully",
                     }
                 )
@@ -132,7 +131,7 @@ class ImprovedAgentConsumer(AsyncWebsocketConsumer):
         """Handle ping messages"""
         await self.send(
             text_data=json.dumps(
-                {"type": "pong", "timestamp": datetime.now(timezone.utc).isoformat()}
+                {"type": "pong", "timestamp": datetime.now(UTC).isoformat()}
             )
         )
 
@@ -186,7 +185,7 @@ class ImprovedAgentConsumer(AsyncWebsocketConsumer):
                         "agent_id": agent_id,
                         "command": command,
                         "result": result,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "timestamp": datetime.now(UTC).isoformat(),
                     }
                 )
             )
@@ -221,7 +220,7 @@ class ImprovedAgentConsumer(AsyncWebsocketConsumer):
                     {
                         "type": "error",
                         "error": error_message,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "timestamp": datetime.now(UTC).isoformat(),
                     }
                 )
             )
@@ -238,7 +237,7 @@ class ImprovedAgentConsumer(AsyncWebsocketConsumer):
                         text_data=json.dumps(
                             {
                                 "type": "heartbeat",
-                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "timestamp": datetime.now(UTC).isoformat(),
                             }
                         )
                     )

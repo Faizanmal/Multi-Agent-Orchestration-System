@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 Data Export/Import Service for Applications
@@ -8,7 +7,7 @@ import csv
 import io
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from django.http import HttpResponse, StreamingHttpResponse
@@ -47,7 +46,7 @@ class DataExporter:
 
         filename = (
             filename
-            or f"export_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
+            or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.csv"
         )
 
         response = HttpResponse(content_type="text/csv")
@@ -82,14 +81,14 @@ class DataExporter:
         """
         filename = (
             filename
-            or f"export_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.json"
+            or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.json"
         )
 
         response = HttpResponse(content_type="application/json")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
 
         export_data = {
-            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "exported_at": datetime.now(UTC).isoformat(),
             "count": len(data),
             "data": data,
         }
@@ -122,7 +121,7 @@ class DataExporter:
 
         filename = (
             filename
-            or f"export_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.xlsx"
+            or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.xlsx"
         )
 
         # Create workbook
@@ -199,7 +198,7 @@ class DataExporter:
 
         filename = (
             filename
-            or f"export_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.pdf"
+            or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.pdf"
         )
 
         response = HttpResponse(content_type="application/pdf")
@@ -217,7 +216,7 @@ class DataExporter:
         elements.append(Paragraph(title, title_style))
         elements.append(
             Paragraph(
-                f"Exported: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}",
+                f"Exported: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')}",
                 styles["Normal"],
             )
         )

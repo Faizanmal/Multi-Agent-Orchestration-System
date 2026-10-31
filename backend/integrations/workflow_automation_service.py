@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 Zapier and Make.com Integration Service
@@ -10,7 +9,7 @@ import hmac
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import requests
@@ -142,7 +141,7 @@ class MakeService:
             # Add timestamp and metadata
             payload = {
                 **data,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "source": "MultiAgentSystem",
             }
 

@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 Simple WebSocket Consumer for testing connections
@@ -6,7 +5,7 @@ Simple WebSocket Consumer for testing connections
 
 import json
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from channels.generic.websocket import AsyncWebsocketConsumer
 from django.contrib.auth import get_user_model
@@ -45,7 +44,7 @@ class SimpleSessionConsumer(AsyncWebsocketConsumer):
                         "type": "connection_established",
                         "session_id": self.session_id,
                         "message": "Connected to session (Simple Consumer)",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "timestamp": datetime.now(UTC).isoformat(),
                     }
                 )
             )
@@ -101,7 +100,7 @@ class SimpleSessionConsumer(AsyncWebsocketConsumer):
 
         # Echo the message back to the group
         message_id = str(uuid.uuid4())
-        timestamp = datetime.now(timezone.utc).isoformat()
+        timestamp = datetime.now(UTC).isoformat()
 
         await self.channel_layer.group_send(
             self.session_group_name,
@@ -132,7 +131,7 @@ class SimpleSessionConsumer(AsyncWebsocketConsumer):
                     "agent_id": "test-agent-123",
                 },
                 "original_message_id": message_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
         )
 

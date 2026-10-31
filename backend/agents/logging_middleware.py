@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 Request Logging and Monitoring Middleware
@@ -6,7 +5,7 @@ Request Logging and Monitoring Middleware
 import json
 import logging
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 
 from django.conf import settings
 from django.utils.deprecation import MiddlewareMixin
@@ -68,7 +67,7 @@ class APIMetricsMiddleware(MiddlewareMixin):
                 "path": request.path,
                 "status_code": response.status_code,
                 "duration_ms": round(duration * 1000, 2),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "user": (
                     request.user.username
                     if request.user.is_authenticated
@@ -101,7 +100,7 @@ class ErrorTrackingMiddleware(MiddlewareMixin):
             "user": (
                 request.user.username if request.user.is_authenticated else "anonymous"
             ),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
         }
 
         logger.error(f"Error tracked: {json.dumps(error_data)}")

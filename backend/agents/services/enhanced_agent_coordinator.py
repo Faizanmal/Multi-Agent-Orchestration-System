@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from asgiref.sync import async_to_sync
@@ -136,10 +136,10 @@ class EnhancedAgentCoordinator:
 
         # Update task status
         task.status = TaskStatus.IN_PROGRESS
-        task.started_at = datetime.now(timezone.utc)
+        task.started_at = datetime.now(UTC)
         task.save()
 
-        start_time = datetime.now(timezone.utc)
+        start_time = datetime.now(UTC)
 
         try:
             # Execute based on agent type
@@ -159,19 +159,19 @@ class EnhancedAgentCoordinator:
             # Update task with results
             task.output_data = result
             task.status = TaskStatus.COMPLETED
-            task.completed_at = datetime.now(timezone.utc)
+            task.completed_at = datetime.now(UTC)
 
         except Exception as e:  # noqa: BLE001
             logger.error(f"Task execution failed: {e!s}")
             task.error_message = str(e)
             task.status = TaskStatus.FAILED
-            task.completed_at = datetime.now(timezone.utc)
+            task.completed_at = datetime.now(UTC)
             result = {"error": str(e)}
 
         task.save()
 
         # Track performance
-        end_time = datetime.now(timezone.utc)
+        end_time = datetime.now(UTC)
         execution_time = (end_time - start_time).total_seconds()
         success = task.status == TaskStatus.COMPLETED
 
@@ -378,7 +378,7 @@ class EnhancedAgentCoordinator:
                 "type": "agent_response",
                 "response": response,
                 "original_message_id": str(original_message.id),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
         )
 

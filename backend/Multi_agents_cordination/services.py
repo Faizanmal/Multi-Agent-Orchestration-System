@@ -16,7 +16,7 @@ import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -520,7 +520,7 @@ class CoordinationService:
     def _close_coord_session(self, coord_session, success: bool):
         try:
             coord_session.is_active = False
-            coord_session.completed_at = datetime.now(tz=timezone.utc)
+            coord_session.completed_at = datetime.now(tz=UTC)
             coord_session.context["success"] = success
             coord_session.save(update_fields=["is_active", "completed_at", "context"])
         except Exception as e:  # noqa: BLE001
@@ -544,7 +544,7 @@ class CoordinationService:
                 interaction_type=interaction_type,
                 content=content,
                 processed=True,
-                processed_at=datetime.now(tz=timezone.utc),
+                processed_at=datetime.now(tz=UTC),
             )
         except Exception as e:  # noqa: BLE001
             logger.debug(f"Interaction log skipped: {e}")

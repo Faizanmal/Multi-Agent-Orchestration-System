@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 API Versioning System for Applications
@@ -9,7 +8,7 @@ Supports:
 - Version negotiation
 """
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import wraps
 
 from rest_framework import status
@@ -40,7 +39,7 @@ class AdvancedAPIVersioning(URLPathVersioning):
         # Check if version is deprecated
         if version in self.DEPRECATED_VERSIONS:
             deprecation_date = self.DEPRECATED_VERSIONS[version]
-            days_until_deprecated = (deprecation_date - datetime.now(timezone.utc)).days
+            days_until_deprecated = (deprecation_date - datetime.now(UTC)).days
 
             if days_until_deprecated <= 0:
                 logger.warning(f"API version {version} is deprecated")
@@ -249,7 +248,7 @@ class APIVersionRegistry:
             "features": features,
             "deprecated": deprecated,
             "sunset_date": sunset_date,
-            "registered_at": datetime.now(timezone.utc).isoformat(),
+            "registered_at": datetime.now(UTC).isoformat(),
         }
 
         logger.info(f"Registered API version: {version}")

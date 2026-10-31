@@ -1,9 +1,8 @@
-from datetime import timezone
 
 """Gmail integration provider — real Gmail API."""
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..models import APIIntegration
@@ -123,7 +122,7 @@ class GmailProvider(IntegrationProvider):
 
                 expiry = None
                 if creds_dict.get("expires_in"):
-                    expiry = datetime.now(timezone.utc) + timedelta(
+                    expiry = datetime.now(UTC) + timedelta(
                         seconds=int(creds_dict["expires_in"])
                     )
                 return (

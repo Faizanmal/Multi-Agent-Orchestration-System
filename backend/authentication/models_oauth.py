@@ -1,11 +1,10 @@
-from datetime import timezone
 
 """
 OAuth2 and API Key Models
 """
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import models
@@ -69,7 +68,7 @@ class OAuthAuthorizationCode(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.expires_at:
-            self.expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+            self.expires_at = datetime.now(UTC) + timedelta(minutes=10)
         super().save(*args, **kwargs)
 
 

@@ -3,7 +3,7 @@ import json
 import logging
 import operator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -109,7 +109,7 @@ class VisualWorkflowExecutor:
                             "node_id": stuck,
                             "status": "skipped",
                             "error": "Unmet dependencies or cycle",
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "timestamp": datetime.now(UTC).isoformat(),
                         }
                     )
                 continue
@@ -130,7 +130,7 @@ class VisualWorkflowExecutor:
                             "node_id": node_id,
                             "status": "failed",
                             "error": outcome.get("error"),
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "timestamp": datetime.now(UTC).isoformat(),
                         }
                     )
                     # Halt further scheduling for this branch
@@ -142,7 +142,7 @@ class VisualWorkflowExecutor:
                         "node_id": node_id,
                         "status": "success",
                         "result": outcome,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "timestamp": datetime.now(UTC).isoformat(),
                     }
                 )
                 completed_nodes.add(node_id)
@@ -232,7 +232,7 @@ class VisualWorkflowExecutor:
     def _execute_trigger(self, data: dict[str, Any]) -> dict[str, Any]:
         return {
             "event": "workflow_started",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "payload": data.get("payload") or self.context.get("input_data", {}),
         }
 

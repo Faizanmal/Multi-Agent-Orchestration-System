@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 OAuth2 and JWT Authentication Service
@@ -8,7 +7,7 @@ Enhanced security with token-based authentication
 import logging
 import os
 import secrets
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
@@ -45,14 +44,14 @@ class JWTService:
         Returns:
             JWT token string
         """
-        expire = datetime.now(timezone.utc) + timedelta(
+        expire = datetime.now(UTC) + timedelta(
             minutes=cls.ACCESS_TOKEN_EXPIRE_MINUTES
         )
 
         payload = {
             "user_id": str(user_id),
             "exp": expire,
-            "iat": datetime.now(timezone.utc),
+            "iat": datetime.now(UTC),
             "type": "access",
         }
 
@@ -75,14 +74,14 @@ class JWTService:
         Returns:
             JWT refresh token string
         """
-        expire = datetime.now(timezone.utc) + timedelta(
+        expire = datetime.now(UTC) + timedelta(
             days=cls.REFRESH_TOKEN_EXPIRE_DAYS
         )
 
         payload = {
             "user_id": str(user_id),
             "exp": expire,
-            "iat": datetime.now(timezone.utc),
+            "iat": datetime.now(UTC),
             "type": "refresh",
             "jti": secrets.token_urlsafe(32),  # Unique token ID
         }
@@ -200,7 +199,7 @@ class OAuth2Service:
                 code=code,
                 client=client,
                 is_used=False,
-                expires_at__gt=datetime.now(timezone.utc),
+                expires_at__gt=datetime.now(UTC),
             )
 
             # Mark code as used
@@ -279,7 +278,7 @@ class APIKeyService:
         return {
             "api_key": api_key,  # Only shown once
             "name": name,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
         }
 
     @classmethod
@@ -301,7 +300,7 @@ class APIKeyService:
             api_key_obj = APIKey.objects.get(key_hash=hashed_key, is_active=True)
 
             # Update last used timestamp
-            api_key_obj.last_used = datetime.now(timezone.utc)
+            api_key_obj.last_used = datetime.now(UTC)
             api_key_obj.save(update_fields=["last_used"])
 
             return api_key_obj.user

@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
@@ -27,7 +27,7 @@ class AgentPresenceTracker:
         self.online_agents[agent_id] = {
             "channel_name": channel_name,
             "status": "available",
-            "last_seen": datetime.now(timezone.utc).isoformat(),
+            "last_seen": datetime.now(UTC).isoformat(),
         }
 
     def agent_offline(self, agent_id):
@@ -40,7 +40,7 @@ class AgentPresenceTracker:
         if agent_id in self.online_agents:
             self.online_agents[agent_id]["status"] = status
             self.online_agents[agent_id]["last_seen"] = datetime.now(
-                timezone.utc
+                UTC
             ).isoformat()
 
     def get_online_agents(self):
@@ -729,7 +729,7 @@ class SessionConsumer(AsyncWebsocketConsumer):
                     "agent_id": agent_id,
                 },
                 "original_message_id": message_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
         )
         return {"status": "processed", "agent": agent_name}
@@ -749,7 +749,7 @@ class SessionConsumer(AsyncWebsocketConsumer):
                     "fallback": True,
                 },
                 "original_message_id": message_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
         )
 
@@ -766,7 +766,7 @@ class SessionConsumer(AsyncWebsocketConsumer):
                     "error": True,
                 },
                 "original_message_id": message_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
         )
 

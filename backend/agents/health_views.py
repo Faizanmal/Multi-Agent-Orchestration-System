@@ -1,12 +1,10 @@
-from datetime import timezone
 
 """
 Health Check and System Status Views
 """
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import psutil
-from authentication.models import CustomUser
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
@@ -16,6 +14,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from agents.models import Agent, Message, Session, Task
+from authentication.models import CustomUser
 
 
 @api_view(["GET"])
@@ -38,7 +37,7 @@ def health_check(request):
         return Response(
             {
                 "status": "healthy",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "database": "connected",
                 "cache": "connected" if cache_status else "disconnected",
                 "version": "1.0.0",
@@ -51,7 +50,7 @@ def health_check(request):
             {
                 "status": "unhealthy",
                 "error": str(e),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
             status=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
@@ -75,7 +74,7 @@ def system_status(request):
         total_users = CustomUser.objects.count()
 
         # Recent activity (last 24 hours)
-        yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+        yesterday = datetime.now(UTC) - timedelta(days=1)
         recent_sessions = Session.objects.filter(created_at__gte=yesterday).count()
         recent_messages = Message.objects.filter(created_at__gte=yesterday).count()
 
@@ -87,7 +86,7 @@ def system_status(request):
         return Response(
             {
                 "status": "healthy",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "database": {
                     "agents": {"total": total_agents, "active": active_agents},
                     "sessions": {"total": total_sessions, "active": active_sessions},
@@ -126,7 +125,7 @@ def system_status(request):
             {
                 "status": "error",
                 "error": str(e),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
@@ -142,7 +141,7 @@ def performance_metrics(request):
         from agents.models import PerformanceMetric
 
         # Get recent metrics (last hour)
-        one_hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
+        one_hour_ago = datetime.now(UTC) - timedelta(hours=1)
         recent_metrics = PerformanceMetric.objects.filter(timestamp__gte=one_hour_ago)
 
         # Calculate averages
@@ -174,7 +173,7 @@ def performance_metrics(request):
         return Response(
             {
                 "status": "success",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "period": "last_hour",
                 "metrics_by_agent": metrics_by_agent,
                 "total_metrics": recent_metrics.count(),
@@ -206,7 +205,7 @@ def readiness_check(request):
         Session.objects.exists()
 
         return Response(
-            {"ready": True, "timestamp": datetime.now(timezone.utc).isoformat()},
+            {"ready": True, "timestamp": datetime.now(UTC).isoformat()},
             status=status.HTTP_200_OK,
         )
 
@@ -215,7 +214,7 @@ def readiness_check(request):
             {
                 "ready": False,
                 "error": str(e),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
             status=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
@@ -229,6 +228,6 @@ def liveness_check(request):
     Checks if service is alive
     """
     return Response(
-        {"alive": True, "timestamp": datetime.now(timezone.utc).isoformat()},
+        {"alive": True, "timestamp": datetime.now(UTC).isoformat()},
         status=status.HTTP_200_OK,
     )

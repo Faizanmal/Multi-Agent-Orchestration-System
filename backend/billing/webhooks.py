@@ -1,13 +1,14 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import stripe
-from authentication.models import Workspace
 from django.conf import settings
 from django.http import HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
+
+from authentication.models import Workspace
 
 from .models import Invoice, Subscription
 from .services import tier_for_price
@@ -48,7 +49,7 @@ def _subscription_price_id(subscription):
 def _as_datetime(timestamp):
     if not timestamp:
         return None
-    return datetime.fromtimestamp(int(timestamp), tz=timezone.utc)
+    return datetime.fromtimestamp(int(timestamp), tz=UTC)
 
 
 def _sync_subscription(subscription, workspace=None):

@@ -13,7 +13,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
@@ -114,7 +114,7 @@ class WorkflowDAG:
         self.name = name
         self.nodes: dict[str, WorkflowNode] = {}
         self.edges: dict[str, list[str]] = {}  # node_id -> [dependent_node_ids]
-        self.created_at = datetime.now(timezone.utc)
+        self.created_at = datetime.now(UTC)
         self.context: dict[str, Any] = {}
 
     def add_node(self, node: WorkflowNode) -> str:
@@ -301,7 +301,7 @@ class WorkflowEngine:
             True if successful, False if skipped
         """
         node.status = NodeStatus.RUNNING
-        node.start_time = datetime.now(timezone.utc)
+        node.start_time = datetime.now(UTC)
 
         logger.info(f"Executing node {node.id} ({node.name})")
 
@@ -322,7 +322,7 @@ class WorkflowEngine:
             else:
                 result = await self._execute_generic_node(dag, node)
 
-            node.end_time = datetime.now(timezone.utc)
+            node.end_time = datetime.now(UTC)
 
             # Update context with outputs
             if node.outputs:
@@ -333,7 +333,7 @@ class WorkflowEngine:
         except Exception as e:
             logger.error(f"Node {node.id} execution failed: {e!s}")
             node.error = str(e)
-            node.end_time = datetime.now(timezone.utc)
+            node.end_time = datetime.now(UTC)
 
             # Retry logic
             if node.retry_count < node.max_retries:
@@ -516,7 +516,7 @@ class WorkflowEngine:
         if workflow_id not in self.execution_history:
             self.execution_history[workflow_id] = []
 
-        result["executed_at"] = datetime.now(timezone.utc).isoformat()
+        result["executed_at"] = datetime.now(UTC).isoformat()
         self.execution_history[workflow_id].append(result)
 
         # Keep only last 100 executions

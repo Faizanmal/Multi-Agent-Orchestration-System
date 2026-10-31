@@ -1,12 +1,13 @@
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
-from api_integrations.registry import IntegrationToolRegistry
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+
+from api_integrations.registry import IntegrationToolRegistry
 
 from ..models import Agent, AgentStatus, Message, Session, Task, TaskStatus
 from .agent_selector import SmartAgentSelector
@@ -500,7 +501,7 @@ class AgentCoordinator:
 
         # Update task status
         task.status = TaskStatus.IN_PROGRESS
-        task.started_at = datetime.now(timezone.utc)
+        task.started_at = datetime.now(UTC)
         task.save()
 
         try:
@@ -521,13 +522,13 @@ class AgentCoordinator:
             # Update task with results
             task.output_data = result
             task.status = TaskStatus.COMPLETED
-            task.completed_at = datetime.now(timezone.utc)
+            task.completed_at = datetime.now(UTC)
 
         except Exception as e:  # noqa: BLE001
             logger.error(f"Task execution failed: {e!s}")
             task.error_message = str(e)
             task.status = TaskStatus.FAILED
-            task.completed_at = datetime.now(timezone.utc)
+            task.completed_at = datetime.now(UTC)
             result = {"error": str(e)}
 
         task.save()
@@ -756,7 +757,7 @@ class AgentCoordinator:
                 "type": "agent_response",
                 "response": response,
                 "original_message_id": str(original_message.id),
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
         )
 
@@ -894,11 +895,11 @@ class AgentCoordinator:
                         session=self.session,
                         key=tool_input.get(
                             "key",
-                            f"insight_{datetime.now(timezone.utc).strftime('%H%M%S')}",
+                            f"insight_{datetime.now(UTC).strftime('%H%M%S')}",
                         ),
                         value={
                             "content": tool_input.get("value", ""),
-                            "ts": datetime.now(timezone.utc).isoformat(),
+                            "ts": datetime.now(UTC).isoformat(),
                         },
                         importance_score=float(tool_input.get("importance", 0.7)),
                     )
@@ -1435,7 +1436,7 @@ class AgentCoordinator:
 
         # Update access time
         for memory in memories:
-            memory.accessed_at = datetime.now(timezone.utc)
+            memory.accessed_at = datetime.now(UTC)
             memory.save(update_fields=["accessed_at"])
 
         return memories
@@ -1449,7 +1450,7 @@ class AgentCoordinator:
         # Extract key insights (simplified - could use NLP)
         if len(content) > 50:
             memory_key = (
-                f"reasoning_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+                f"reasoning_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}"
             )
             AgentMemory.objects.create(
                 agent=agent,
@@ -1457,7 +1458,7 @@ class AgentCoordinator:
                 key=memory_key,
                 value={
                     "content": content[:500],  # Store first 500 chars
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": datetime.now(UTC).isoformat(),
                     "type": "reasoning",
                 },
                 importance_score=0.8,

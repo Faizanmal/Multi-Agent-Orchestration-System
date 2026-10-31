@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from django.conf import settings
@@ -245,7 +245,7 @@ def store_insight(
             "key": key,
             "value": {
                 "content": value,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
             "importance_score": importance,
         }
@@ -350,7 +350,7 @@ def update_task_status(
             "updated_at": (
                 task.updated_at.isoformat()
                 if hasattr(task, "updated_at")
-                else datetime.now(timezone.utc).isoformat()
+                else datetime.now(UTC).isoformat()
             ),
         }
     except Exception:  # noqa: BLE001

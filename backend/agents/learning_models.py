@@ -1,11 +1,10 @@
-from datetime import timezone
 
 """
 Agent Learning & Adaptation Models
 Implements reinforcement learning and adaptive coordination for agents
 """
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from django.conf import settings
@@ -290,7 +289,7 @@ class AgentSkillEvolution(models.Model):
         history = self.performance_history or []
         history.append(
             {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "performance": performance_score,
                 "success": success,
                 "proficiency": float(self.proficiency_level),
@@ -367,7 +366,7 @@ class LearningSession(models.Model):
     def complete(self):
         """Mark session as completed and calculate metrics"""
         self.status = "completed"
-        self.completed_at = datetime.now(timezone.utc)
+        self.completed_at = datetime.now(UTC)
 
         if self.started_at:
             duration = self.completed_at - self.started_at

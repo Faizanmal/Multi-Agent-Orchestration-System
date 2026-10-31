@@ -1,6 +1,6 @@
 """Google Calendar integration provider."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import requests
@@ -101,7 +101,7 @@ class GoogleCalendarProvider(IntegrationProvider):
             if tool_name == "calendar.list_events":
                 calendar_id = params.get("calendar_id") or "primary"
                 max_results = min(int(params.get("max_results", 10)), 50)
-                now = datetime.now(timezone.utc).isoformat()
+                now = datetime.now(UTC).isoformat()
                 resp = requests.get(
                     f"https://www.googleapis.com/calendar/v3/calendars/{calendar_id}/events",
                     headers=headers,
@@ -128,9 +128,9 @@ class GoogleCalendarProvider(IntegrationProvider):
                 if not summary:
                     return {"status": "error", "message": "summary required"}
                 if not start:
-                    start = datetime.now(timezone.utc).isoformat()
+                    start = datetime.now(UTC).isoformat()
                 if not end:
-                    end = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+                    end = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
                 body = {
                     "summary": summary,
                     "description": params.get("description", ""),

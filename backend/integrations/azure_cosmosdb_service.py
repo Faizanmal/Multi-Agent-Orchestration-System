@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 Azure CosmosDB Integration Service
@@ -7,7 +6,7 @@ Following Azure best practices for scalable, globally-distributed data storage
 
 import logging
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from azure.cosmos import CosmosClient, PartitionKey, exceptions
@@ -218,7 +217,7 @@ class CosmosDBService:
 
             # Add timestamp for tracking
             if "timestamp" not in item:
-                item["timestamp"] = datetime.now(timezone.utc).isoformat()
+                item["timestamp"] = datetime.now(UTC).isoformat()
 
             # Generate ID if not provided
             if "id" not in item:
@@ -356,7 +355,7 @@ class CosmosDBService:
 
             # Apply updates
             item.update(updates)
-            item["lastModified"] = datetime.now(timezone.utc).isoformat()
+            item["lastModified"] = datetime.now(UTC).isoformat()
 
             # Replace item
             updated_item = container.replace_item(item=item_id, body=item)
@@ -428,7 +427,7 @@ class CosmosDBService:
                 for item in batch:
                     item["tenantId"] = tenant_id
                     if "timestamp" not in item:
-                        item["timestamp"] = datetime.now(timezone.utc).isoformat()
+                        item["timestamp"] = datetime.now(UTC).isoformat()
                     if "id" not in item:
                         import uuid
 

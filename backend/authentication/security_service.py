@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 OAuth2 and JWT Authentication Middleware
@@ -7,7 +6,7 @@ Enhanced security with token-based authentication
 
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
@@ -52,8 +51,8 @@ class JWTService:
             "email": user.email,
             "username": user.username,
             "role": user.role,
-            "exp": datetime.now(timezone.utc) + JWTConfig.ACCESS_TOKEN_LIFETIME,
-            "iat": datetime.now(timezone.utc),
+            "exp": datetime.now(UTC) + JWTConfig.ACCESS_TOKEN_LIFETIME,
+            "iat": datetime.now(UTC),
             "iss": JWTConfig.ISSUER,
             "aud": JWTConfig.AUDIENCE,
             "type": "access",
@@ -77,8 +76,8 @@ class JWTService:
         """
         payload = {
             "user_id": str(user.id),
-            "exp": datetime.now(timezone.utc) + JWTConfig.REFRESH_TOKEN_LIFETIME,
-            "iat": datetime.now(timezone.utc),
+            "exp": datetime.now(UTC) + JWTConfig.REFRESH_TOKEN_LIFETIME,
+            "iat": datetime.now(UTC),
             "iss": JWTConfig.ISSUER,
             "aud": JWTConfig.AUDIENCE,
             "type": "refresh",
@@ -167,7 +166,7 @@ class JWTAuthentication(authentication.BaseAuthentication):
                 raise exceptions.AuthenticationFailed("User account is disabled")
 
             # Update last activity
-            user.last_activity = datetime.now(timezone.utc)
+            user.last_activity = datetime.now(UTC)
             user.save(update_fields=["last_activity"])
 
             return (user, token)
@@ -239,7 +238,7 @@ class RateLimitMiddleware:
         """Get time when rate limit resets"""
         return int(
             (
-                datetime.now(timezone.utc)
+                datetime.now(UTC)
                 + timedelta(seconds=self.rate_limits[tier]["window"])
             ).timestamp()
         )

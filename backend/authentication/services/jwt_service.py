@@ -10,8 +10,7 @@ import logging
 import os
 import secrets
 import uuid
-from datetime import datetime, timedelta
-from datetime import timezone as dt_timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from django.conf import settings
@@ -60,7 +59,7 @@ def generate_access_token(
     session_id: str | None = None,
 ) -> str:
     """Return a signed JWT access token valid for 15 minutes."""
-    now = datetime.now(dt_timezone.utc)
+    now = datetime.now(UTC)
     jti = str(uuid.uuid4())
     payload = {
         "sub": str(user.id),

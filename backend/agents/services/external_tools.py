@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.tools import tool
@@ -91,7 +91,7 @@ def get_current_datetime(timezone_str: str = "UTC") -> dict[str, Any]:
     Get the current date and time.
     """
     try:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return {
             "status": "success",
             "utc_iso": now.isoformat(),

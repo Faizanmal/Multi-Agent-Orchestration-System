@@ -1,4 +1,3 @@
-from datetime import timezone
 
 """
 Azure Functions Integration
@@ -7,7 +6,7 @@ Serverless agent execution with Azure Functions
 
 import logging
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import requests
@@ -113,7 +112,7 @@ class AzureFunctionsService:
             payload = {
                 "agent_id": agent_id,
                 "task_data": task_data,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "async": async_execution,
             }
 

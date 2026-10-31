@@ -1,9 +1,8 @@
-from datetime import timezone
 
 """
 API endpoints for frontend integration
 """
-from datetime import datetime
+from datetime import UTC, datetime
 
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -43,7 +42,7 @@ def integrations_calls(request):
                 {
                     "id": 1,
                     "integration": "Groq API",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": datetime.now(UTC).isoformat(),
                     "status": "success",
                     "response_time": 150,
                 }
@@ -81,7 +80,7 @@ def reports_charts(request):
                     "type": "line",
                     "data": [
                         {
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "timestamp": datetime.now(UTC).isoformat(),
                             "value": 85,
                         }
                     ],
@@ -139,7 +138,7 @@ def notifications_list(request):
                     "title": "System Status",
                     "message": "All agents operational",
                     "type": "success",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": datetime.now(UTC).isoformat(),
                 }
             ]
         }
@@ -180,7 +179,7 @@ def data_pipelines(request):
                     "id": 1,
                     "name": "Agent Data Pipeline",
                     "status": "running",
-                    "last_run": datetime.now(timezone.utc).isoformat(),
+                    "last_run": datetime.now(UTC).isoformat(),
                 }
             ]
         }
