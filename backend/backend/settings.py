@@ -52,14 +52,19 @@ if not DEBUG and (
         "Set a strong SECRET_KEY in the environment when DEBUG=False."
     )
 
+# Detect managed platforms (Cloud Run sets K_SERVICE)
+_IS_CLOUD_RUN = bool(os.getenv("K_SERVICE") or os.getenv("CLOUD_RUN_SERVICE"))
+
 ALLOWED_HOSTS = [
     h.strip()
     for h in os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0").split(",")
-    if h.strip()
+    if h.strip() and h.strip().lower() != "unset"
 ]
-
-# Detect managed platforms (Cloud Run sets K_SERVICE)
-_IS_CLOUD_RUN = bool(os.getenv("K_SERVICE") or os.getenv("CLOUD_RUN_SERVICE"))
+# Automatically permit Cloud Run domains when running on Cloud Run
+if _IS_CLOUD_RUN:
+    for _ch in (".run.app", ".a.run.app"):
+        if _ch not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(_ch)
 
 # Security settings for deployment (LB terminates TLS on Cloud Run / GCLB)
 _default_ssl_redirect = "False" if _IS_CLOUD_RUN else str(not DEBUG)
@@ -79,14 +84,18 @@ CSRF_COOKIE_SECURE = not DEBUG
 _csrf_trusted = [
     o.strip()
     for o in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
-    if o.strip()
+    if o.strip() and o.strip().lower() != "unset"
 ]
 if not _csrf_trusted and not DEBUG:
     _csrf_trusted = [
         o.strip()
         for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",")
-        if o.strip().startswith("https://")
+        if o.strip().startswith("https://") and o.strip().lower() != "unset"
     ]
+if _IS_CLOUD_RUN:
+    _cloud_run_origin = os.getenv("CLOUD_RUN_SERVICE_URL") or os.getenv("API_URL")
+    if _cloud_run_origin and _cloud_run_origin not in _csrf_trusted:
+        _csrf_trusted.append(_cloud_run_origin)
 CSRF_TRUSTED_ORIGINS = _csrf_trusted
 
 
@@ -378,7 +387,7 @@ else:
     CORS_ALLOWED_ORIGINS = [
         o.strip()
         for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",")
-        if o.strip()
+        if o.strip() and o.strip().lower() != "unset"
     ]
     CORS_ALLOW_ALL_ORIGINS = os.getenv("CORS_ALLOW_ALL_ORIGINS", "False").lower() in (
         "true",

@@ -30,17 +30,22 @@ def start_scheduler():
     from .models import ScheduledAutomation
 
     def tick():
-        from django.db import close_old_connections
+        from django.db import close_old_connections, DatabaseError
 
         close_old_connections()
-        due = ScheduledAutomation.objects.filter(
-            is_active=True, next_run_at__lte=timezone.now()
-        )
-        for automation in due:
-            logger.info(
-                f"Running automation: {automation.name} ({automation.automation_type})"
+        try:
+            due = ScheduledAutomation.objects.filter(
+                is_active=True, next_run_at__lte=timezone.now()
             )
-            run_automation(automation)
+            for automation in due:
+                logger.info(
+                    f"Running automation: {automation.name} ({automation.automation_type})"
+                )
+                run_automation(automation)
+        except DatabaseError as exc:
+            logger.warning("Database unavailable in automation scheduler tick: %s", exc)
+        except Exception as exc:
+            logger.exception("Unexpected error in automation scheduler tick: %s", exc)
 
     _scheduler = BackgroundScheduler()
     _scheduler.add_job(
