@@ -505,7 +505,9 @@ class MessageViewSet(viewsets.ModelViewSet):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     def perform_create(self, serializer):
-        session_id = self.request.data.get("session_id")
+        session_id = self.request.data.get("session_id") or self.request.data.get(
+            "session"
+        )
 
         if not session_id:
             raise ValidationError({"session_id": "This field is required."})

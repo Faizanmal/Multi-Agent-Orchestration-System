@@ -221,9 +221,7 @@ class WorkflowViewSet(viewsets.ViewSet):
             # Generate execution ID
             from datetime import datetime
 
-            execution_id = (
-                f"{workflow_id}_{int(datetime.now(UTC).timestamp())}"
-            )
+            execution_id = f"{workflow_id}_{int(datetime.now(UTC).timestamp())}"
 
             # Start workflow in background
             # In production, you'd use Celery or similar

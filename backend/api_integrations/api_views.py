@@ -1,7 +1,7 @@
-
 """
 API endpoints for frontend integration
 """
+
 from datetime import UTC, datetime
 
 from rest_framework.decorators import api_view

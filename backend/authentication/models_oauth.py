@@ -1,4 +1,3 @@
-
 """
 OAuth2 and API Key Models
 """

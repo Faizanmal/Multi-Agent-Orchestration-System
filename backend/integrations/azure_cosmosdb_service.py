@@ -1,4 +1,3 @@
-
 """
 Azure CosmosDB Integration Service
 Following Azure best practices for scalable, globally-distributed data storage

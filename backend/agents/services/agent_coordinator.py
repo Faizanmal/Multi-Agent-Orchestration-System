@@ -1449,9 +1449,7 @@ class AgentCoordinator:
 
         # Extract key insights (simplified - could use NLP)
         if len(content) > 50:
-            memory_key = (
-                f"reasoning_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}"
-            )
+            memory_key = f"reasoning_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}"
             AgentMemory.objects.create(
                 agent=agent,
                 session=self.session,

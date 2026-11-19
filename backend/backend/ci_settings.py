@@ -9,6 +9,21 @@ DATABASES = {
     },
 }
 
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+    }
+}
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels.layers.InMemoryChannelLayer",
+    }
+}
+
+# Automated tests use Django's test client over HTTP; disable SSL redirect
+SECURE_SSL_REDIRECT = False
+
 # Several legacy apps predate a consistent migration history. Checks create
 # their current model state directly while production continues to use the
 # checked-in migrations.

@@ -1,7 +1,7 @@
-
 """
 Request Logging and Monitoring Middleware
 """
+
 import json
 import logging
 import time

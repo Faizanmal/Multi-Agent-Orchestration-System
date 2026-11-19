@@ -1,4 +1,3 @@
-
 """
 Zapier and Make.com Integration Service
 Enables workflow automation across 5000+ apps

@@ -39,9 +39,7 @@ class AgentPresenceTracker:
         """Update agent status"""
         if agent_id in self.online_agents:
             self.online_agents[agent_id]["status"] = status
-            self.online_agents[agent_id]["last_seen"] = datetime.now(
-                UTC
-            ).isoformat()
+            self.online_agents[agent_id]["last_seen"] = datetime.now(UTC).isoformat()
 
     def get_online_agents(self):
         """Get list of online agents"""

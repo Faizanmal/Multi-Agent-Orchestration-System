@@ -1,8 +1,8 @@
-
 """
 Data Export/Import Service for Applications
 Supports CSV, JSON, Excel, PDF exports
 """
+
 import csv
 import io
 import json
@@ -45,8 +45,7 @@ class DataExporter:
             return HttpResponse("No data to export", status=400)
 
         filename = (
-            filename
-            or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.csv"
+            filename or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.csv"
         )
 
         response = HttpResponse(content_type="text/csv")
@@ -80,8 +79,7 @@ class DataExporter:
             HttpResponse with JSON data
         """
         filename = (
-            filename
-            or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.json"
+            filename or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.json"
         )
 
         response = HttpResponse(content_type="application/json")
@@ -120,8 +118,7 @@ class DataExporter:
             return HttpResponse("No data to export", status=400)
 
         filename = (
-            filename
-            or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.xlsx"
+            filename or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.xlsx"
         )
 
         # Create workbook
@@ -197,8 +194,7 @@ class DataExporter:
             return HttpResponse("No data to export", status=400)
 
         filename = (
-            filename
-            or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.pdf"
+            filename or f"export_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.pdf"
         )
 
         response = HttpResponse(content_type="application/pdf")

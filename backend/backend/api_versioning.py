@@ -1,4 +1,3 @@
-
 """
 API Versioning System for Applications
 Supports:
@@ -7,6 +6,7 @@ Supports:
 - Backward compatibility
 - Version negotiation
 """
+
 import logging
 from datetime import UTC, datetime
 from functools import wraps

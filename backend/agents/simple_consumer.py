@@ -1,4 +1,3 @@
-
 """
 Simple WebSocket Consumer for testing connections
 """

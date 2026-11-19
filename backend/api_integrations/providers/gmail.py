@@ -1,5 +1,5 @@
-
 """Gmail integration provider — real Gmail API."""
+
 import json
 import re
 from datetime import UTC, datetime, timedelta

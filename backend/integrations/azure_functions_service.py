@@ -1,4 +1,3 @@
-
 """
 Azure Functions Integration
 Serverless agent execution with Azure Functions

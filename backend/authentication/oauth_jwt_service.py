@@ -1,4 +1,3 @@
-
 """
 OAuth2 and JWT Authentication Service
 Enhanced security with token-based authentication
@@ -44,9 +43,7 @@ class JWTService:
         Returns:
             JWT token string
         """
-        expire = datetime.now(UTC) + timedelta(
-            minutes=cls.ACCESS_TOKEN_EXPIRE_MINUTES
-        )
+        expire = datetime.now(UTC) + timedelta(minutes=cls.ACCESS_TOKEN_EXPIRE_MINUTES)
 
         payload = {
             "user_id": str(user_id),
@@ -74,9 +71,7 @@ class JWTService:
         Returns:
             JWT refresh token string
         """
-        expire = datetime.now(UTC) + timedelta(
-            days=cls.REFRESH_TOKEN_EXPIRE_DAYS
-        )
+        expire = datetime.now(UTC) + timedelta(days=cls.REFRESH_TOKEN_EXPIRE_DAYS)
 
         payload = {
             "user_id": str(user_id),

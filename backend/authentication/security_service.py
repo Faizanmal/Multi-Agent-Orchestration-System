@@ -1,4 +1,3 @@
-
 """
 OAuth2 and JWT Authentication Middleware
 Enhanced security with token-based authentication
@@ -238,8 +237,7 @@ class RateLimitMiddleware:
         """Get time when rate limit resets"""
         return int(
             (
-                datetime.now(UTC)
-                + timedelta(seconds=self.rate_limits[tier]["window"])
+                datetime.now(UTC) + timedelta(seconds=self.rate_limits[tier]["window"])
             ).timestamp()
         )
 
