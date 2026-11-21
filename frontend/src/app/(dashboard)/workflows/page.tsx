@@ -3,21 +3,18 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import ReactFlow, {
-  Node,
-  Edge,
   Controls,
   Background,
   MiniMap,
   useNodesState,
   useEdgesState,
   addEdge,
-  Connection,
   MarkerType,
   Panel,
-  NodeTypes,
   Handle,
   Position,
 } from 'reactflow';
+import type { Node, Edge, Connection, NodeTypes, ReactFlowInstance } from 'reactflow';
 import 'reactflow/dist/style.css';
 import {
   Workflow,
@@ -95,6 +92,7 @@ const nodeTypesConfig = {
   delay: { icon: Timer, color: 'bg-orange-500', label: 'Delay' },
   loop: { icon: Layers, color: 'bg-pink-500', label: 'Loop' },
 };
+const supportedNodeTypes = ['trigger', 'agent', 'condition', 'action', 'integration'] as const;
 
 // Custom Node Component
 const CustomNode = ({ data, selected }: { data: { nodeType: string; label: string; description?: string; [key: string]: unknown }; selected: boolean }) => {
@@ -166,67 +164,125 @@ const nodeTypes: NodeTypes = {
   custom: CustomNode,
 };
 
-// Initial nodes
+// New workflows start with a single trigger; add agents and actions as needed.
 const initialNodes: Node[] = [
   {
-    id: '1',
+    id: 'node-trigger',
     type: 'custom',
-    position: { x: 400, y: 50 },
-    data: { label: 'Webhook Trigger', nodeType: 'trigger', description: 'Starts when webhook is received' },
-  },
-  {
-    id: '2',
-    type: 'custom',
-    position: { x: 400, y: 180 },
-    data: { label: 'Orchestrator Agent', nodeType: 'agent', description: 'Routes to appropriate agent' },
-  },
-  {
-    id: '3',
-    type: 'custom',
-    position: { x: 400, y: 310 },
-    data: { label: 'Check Intent', nodeType: 'condition', description: 'Analyze user intent' },
-  },
-  {
-    id: '4',
-    type: 'custom',
-    position: { x: 200, y: 440 },
-    data: { label: 'Vision Agent', nodeType: 'agent', description: 'Process visual content' },
-  },
-  {
-    id: '5',
-    type: 'custom',
-    position: { x: 600, y: 440 },
-    data: { label: 'Reasoning Agent', nodeType: 'agent', description: 'Handle text queries' },
+    position: { x: 400, y: 150 },
+    data: { label: 'Start', nodeType: 'trigger', description: 'Entry point for this workflow' },
   },
 ];
 
-const initialEdges: Edge[] = [
-  { id: 'e1-2', source: '1', target: '2', markerEnd: { type: MarkerType.ArrowClosed } },
-  { id: 'e2-3', source: '2', target: '3', markerEnd: { type: MarkerType.ArrowClosed } },
-  { id: 'e3-4', source: '3', sourceHandle: 'false', target: '4', markerEnd: { type: MarkerType.ArrowClosed }, label: 'Image' },
-  { id: 'e3-5', source: '3', sourceHandle: 'true', target: '5', markerEnd: { type: MarkerType.ArrowClosed }, label: 'Text' },
-];
+const initialEdges: Edge[] = [];
 
-// Fallback templates when API has none
-const fallbackWorkflowTemplates: WorkflowRecord[] = [
-  { id: '1', name: 'Integration Pipeline', category: 'integration', workflow_definition: { nodes: [], edges: [] } },
-  { id: '2', name: 'Gmail → Slack Alert', category: 'automation', workflow_definition: { nodes: [], edges: [] } },
-];
+type CanvasSnapshot = { nodes: Node[]; edges: Edge[] };
+const createCanvasSnapshot = (nodes: Node[], edges: Edge[]): CanvasSnapshot => ({
+  nodes: nodes.map((node) => {
+    const snapshot = { ...node };
+    delete snapshot.selected;
+    delete snapshot.dragging;
+    return snapshot;
+  }),
+  edges: edges.map((edge) => {
+    const snapshot = { ...edge };
+    delete snapshot.selected;
+    return snapshot;
+  }),
+});
 
 export default function WorkflowsPage() {
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [isPanelOpen, setIsPanelOpen] = useState(false);
-  const [workflowName, setWorkflowName] = useState('My Workflow');
+  const [workflowName, setWorkflowName] = useState('New workflow');
+  const [workflowDescription, setWorkflowDescription] = useState('');
   const [workflowId, setWorkflowId] = useState<string | null>(null);
   const [savedWorkflows, setSavedWorkflows] = useState<WorkflowRecord[]>([]);
-  const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowRecord[]>(fallbackWorkflowTemplates);
+  const [workflowTemplates, setWorkflowTemplates] = useState<WorkflowRecord[]>([]);
   const [integrationTools, setIntegrationTools] = useState<IntegrationTool[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [paramsJson, setParamsJson] = useState('{}');
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const [flowInstance, setFlowInstance] = useState<ReactFlowInstance | null>(null);
+  const historyRef = useRef({
+    current: { nodes: initialNodes, edges: initialEdges } as CanvasSnapshot,
+    past: [] as CanvasSnapshot[],
+    future: [] as CanvasSnapshot[],
+  });
+  const historyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  const updateHistoryButtons = useCallback(() => {
+    setCanUndo(historyRef.current.past.length > 0);
+    setCanRedo(historyRef.current.future.length > 0);
+  }, []);
+
+  const resetCanvasHistory = (nextNodes: Node[] = nodes, nextEdges: Edge[] = edges) => {
+    if (historyTimerRef.current) clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = null;
+    historyRef.current = { current: createCanvasSnapshot(nextNodes, nextEdges), past: [], future: [] };
+    updateHistoryButtons();
+  };
+
+  useEffect(() => {
+    if (historyTimerRef.current) clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = setTimeout(() => {
+      const history = historyRef.current;
+      const next = createCanvasSnapshot(nodes, edges);
+      if (JSON.stringify(next) === JSON.stringify(history.current)) return;
+      history.past = [...history.past.slice(-29), history.current];
+      history.current = next;
+      history.future = [];
+      updateHistoryButtons();
+    }, 250);
+  }, [nodes, edges, updateHistoryButtons]);
+
+  useEffect(() => () => {
+    if (historyTimerRef.current) clearTimeout(historyTimerRef.current);
+  }, []);
+
+  const undoCanvas = () => {
+    if (historyTimerRef.current) clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = null;
+    const history = historyRef.current;
+    const latest = createCanvasSnapshot(nodes, edges);
+    if (JSON.stringify(latest) !== JSON.stringify(history.current)) {
+      history.past = [...history.past, history.current].slice(-30);
+      history.current = latest;
+      history.future = [];
+    }
+    const previous = history.past.pop();
+    if (!previous) return;
+    history.future = [history.current, ...history.future];
+    history.current = previous;
+    setNodes(previous.nodes);
+    setEdges(previous.edges);
+    updateHistoryButtons();
+  };
+
+  const redoCanvas = () => {
+    if (historyTimerRef.current) clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = null;
+    const history = historyRef.current;
+    const latest = createCanvasSnapshot(nodes, edges);
+    if (JSON.stringify(latest) !== JSON.stringify(history.current)) {
+      history.past = [...history.past, history.current].slice(-30);
+      history.current = latest;
+      history.future = [];
+    }
+    const next = history.future.shift();
+    if (!next) return;
+    history.past = [...history.past, history.current].slice(-30);
+    history.current = next;
+    setNodes(next.nodes);
+    setEdges(next.edges);
+    updateHistoryButtons();
+  };
 
   const loadSavedWorkflows = async () => {
     try {
@@ -281,7 +337,7 @@ export default function WorkflowsPage() {
   }, [nodes, selectedNode]);
 
   const updateSelectedNodeData = useCallback(
-    (field: 'label' | 'description' | 'nodeType', value: string) => {
+    (field: 'label' | 'description' | 'nodeType' | 'expression', value: string) => {
       if (!selectedNode) {
         return;
       }
@@ -315,6 +371,7 @@ export default function WorkflowsPage() {
         label: `New ${nodeTypesConfig[nodeType].label}`,
         nodeType,
         description: 'Configure this node',
+        ...(nodeType === 'action' ? { agent_type: 'action' } : {}),
       },
     };
     setNodes((nds) => [...nds, newNode]);
@@ -331,10 +388,14 @@ export default function WorkflowsPage() {
     try {
       const res = await apiClient.getWorkflow(id);
       const wf = res.data as WorkflowRecord;
+      const loadedNodes = wf.nodes?.length ? (wf.nodes as Node[]) : initialNodes;
+      const loadedEdges = wf.edges?.length ? (wf.edges as Edge[]) : [];
       setWorkflowId(wf.id);
       setWorkflowName(wf.name);
-      setNodes(wf.nodes?.length ? (wf.nodes as Node[]) : initialNodes);
-      setEdges(wf.edges?.length ? (wf.edges as Edge[]) : []);
+      setWorkflowDescription(wf.description || '');
+      resetCanvasHistory(loadedNodes, loadedEdges);
+      setNodes(loadedNodes);
+      setEdges(loadedEdges);
       toast({ title: 'Workflow loaded', description: wf.name });
     } catch (e: unknown) {
       toast({ title: 'Failed to load workflow', description: errorMessage(e), variant: 'destructive' });
@@ -343,7 +404,9 @@ export default function WorkflowsPage() {
 
   const handleNewWorkflow = () => {
     setWorkflowId(null);
-    setWorkflowName('My Workflow');
+    setWorkflowName('New workflow');
+    setWorkflowDescription('');
+    resetCanvasHistory(initialNodes, initialEdges);
     setNodes(initialNodes);
     setEdges(initialEdges);
     setSelectedNode(null);
@@ -353,10 +416,14 @@ export default function WorkflowsPage() {
   const applyTemplate = async (template: WorkflowRecord) => {
     if (template.workflow_definition) {
       const def = template.workflow_definition;
+      const templateNodes = Array.isArray(def.nodes) ? def.nodes as Node[] : initialNodes;
+      const templateEdges = Array.isArray(def.edges) ? def.edges as Edge[] : [];
       setWorkflowId(null);
       setWorkflowName(template.name);
-      setNodes((def.nodes as Node[]) || initialNodes);
-      setEdges((def.edges as Edge[]) || []);
+      setWorkflowDescription(template.description || '');
+      resetCanvasHistory(templateNodes, templateEdges);
+      setNodes(templateNodes);
+      setEdges(templateEdges);
       toast({ title: 'Template applied', description: template.name });
       return;
     }
@@ -365,18 +432,11 @@ export default function WorkflowsPage() {
       const wf = (res.data as { workflow?: WorkflowRecord })?.workflow ?? (res.data as WorkflowRecord);
       if (wf?.id) {
         await loadWorkflow(wf.id);
+      } else {
+        throw new Error('The template could not be copied.');
       }
-    } catch {
-      toast({ title: 'Template loaded', description: 'Start from scratch and add integration nodes.' });
-      setWorkflowId(null);
-      setWorkflowName(template.name);
-      setNodes([{
-        id: 'node-trigger',
-        type: 'custom',
-        position: { x: 250, y: 50 },
-        data: { label: 'Start', nodeType: 'trigger', description: 'Workflow entry point' },
-      }]);
-      setEdges([]);
+    } catch (error) {
+      toast({ title: 'Could not load template', description: errorMessage(error), variant: 'destructive' });
     }
   };
 
@@ -389,11 +449,15 @@ export default function WorkflowsPage() {
   };
 
   const handleSave = async () => {
+    if (!workflowName.trim()) {
+      toast({ title: 'Name your workflow first', description: 'A workflow name is required before saving.', variant: 'destructive' });
+      return;
+    }
     setIsSaving(true);
     try {
       const payload = {
         name: workflowName,
-        description: 'Visual integration workflow',
+        description: workflowDescription.trim(),
         nodes: serializeNodes(),
         edges,
         status: 'active',
@@ -413,16 +477,61 @@ export default function WorkflowsPage() {
     }
   };
 
-  const [humanInput, setHumanInput] = useState('');
   const [showHumanInputDialog, setShowHumanInputDialog] = useState(false);
+  const [showRunInputDialog, setShowRunInputDialog] = useState(false);
+  const [runInputJson, setRunInputJson] = useState('{}');
 
-  const handleExecute = async () => {
+  const handleExecute = () => {
+    if (!workflowName.trim()) {
+      toast({ title: 'Name your workflow first', description: 'Add a name before running this workflow.', variant: 'destructive' });
+      return;
+    }
+    const hasTrigger = nodes.some((node) => node.data?.nodeType === 'trigger');
+    const disconnectedNodes = nodes.filter((node) =>
+      node.data?.nodeType !== 'trigger' && !edges.some((edge) => edge.target === node.id)
+    );
+    const unconfiguredNodes = nodes.filter((node) =>
+      (node.data?.nodeType === 'integration' && !node.data?.tool_name) ||
+      (node.data?.nodeType === 'condition' && !String(node.data?.expression || '').trim())
+    );
+    if (!hasTrigger || edges.length === 0 || disconnectedNodes.length > 0 || unconfiguredNodes.length > 0) {
+      toast({
+        title: 'Finish the workflow before running it',
+        description: !hasTrigger
+          ? 'Add a trigger node to start the workflow.'
+          : disconnectedNodes.length > 0
+            ? `Connect every step to the workflow. Unconnected: ${disconnectedNodes.map((node) => String(node.data.label || node.id)).join(', ')}.`
+            : unconfiguredNodes.length > 0
+              ? 'Choose an integration tool and configure every condition before running.'
+              : 'Add at least one step and connect it to the trigger.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setShowRunInputDialog(true);
+  };
+
+  const runWorkflow = async () => {
+    let inputData: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(runInputJson || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Workflow input must be a JSON object.');
+      }
+      inputData = parsed as Record<string, unknown>;
+    } catch (error) {
+      toast({ title: 'Check the workflow input', description: errorMessage(error), variant: 'destructive' });
+      return;
+    }
+
     setIsExecuting(true);
     try {
       let id = workflowId;
       if (!id) {
         const res = await apiClient.createWorkflow({
           name: workflowName,
+          description: workflowDescription.trim(),
           nodes: serializeNodes(),
           edges,
           status: 'active',
@@ -430,8 +539,9 @@ export default function WorkflowsPage() {
         id = (res.data as WorkflowRecord).id;
         setWorkflowId(id);
       }
-      const execRes = await apiClient.executeWorkflow(id!, { input_data: {} });
+      const execRes = await apiClient.executeWorkflow(id!, { input_data: inputData });
       const exec = execRes.data as { status?: string; error_message?: string };
+      setShowRunInputDialog(false);
       
       if (exec.status === 'suspended') {
         toast({
@@ -454,26 +564,6 @@ export default function WorkflowsPage() {
     }
   };
 
-  const handleSubmitHumanInput = async () => {
-    if (!workflowId) return;
-    setShowHumanInputDialog(false);
-    toast({ title: 'Input submitted', description: 'Resuming workflow...' });
-    
-    // In a real app, this would hit a resume endpoint. For this demo, we'll re-execute with input.
-    try {
-      const execRes = await apiClient.executeWorkflow(workflowId, { input_data: { human_input: humanInput } });
-      const exec = execRes.data as { status?: string; error_message?: string };
-      toast({
-        title: exec.status === 'completed' ? 'Workflow Resumed & Completed' : 'Workflow finished',
-        description: exec.error_message || `Status: ${exec.status}`,
-        variant: exec.status === 'failed' ? 'destructive' : 'default',
-      });
-      setHumanInput('');
-    } catch (e: unknown) {
-      toast({ title: 'Failed to resume workflow', description: axiosErrorDetail(e) || errorMessage(e), variant: 'destructive' });
-    }
-  };
-
   const addIntegrationNode = (tool: IntegrationTool) => {
     const newNode: Node = {
       id: `node-${new Date().getTime()}`,
@@ -490,9 +580,86 @@ export default function WorkflowsPage() {
     setNodes((nds) => [...nds, newNode]);
   };
 
+  const exportWorkflow = () => {
+    const contents = JSON.stringify({
+      format: 'multi-agent-workflow',
+      version: 1,
+      name: workflowName,
+      description: workflowDescription,
+      nodes: serializeNodes(),
+      edges,
+    }, null, 2);
+    const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${workflowName.trim().replace(/[^a-z0-9-_]+/gi, '-').toLowerCase() || 'workflow'}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  };
+
+  const importWorkflow = async (file?: File) => {
+    if (!file) return;
+    try {
+      const imported = JSON.parse(await file.text()) as Record<string, unknown>;
+      const candidate = imported.workflow && typeof imported.workflow === 'object'
+        ? imported.workflow as Record<string, unknown>
+        : imported;
+      const importedNodes = candidate.nodes;
+      const importedEdges = candidate.edges;
+      const validNodes = Array.isArray(importedNodes) && importedNodes.every((node: unknown) => {
+        if (!node || typeof node !== 'object') return false;
+        const record = node as Record<string, unknown>;
+        const position = record.position as Record<string, unknown> | undefined;
+        if (!position || typeof position.x !== 'number' || !Number.isFinite(position.x) ||
+          typeof position.y !== 'number' || !Number.isFinite(position.y)) return false;
+        return typeof record.id === 'string' &&
+          Boolean(record.data) && typeof record.data === 'object';
+      });
+      const validEdges = Array.isArray(importedEdges) && importedEdges.every((edge: unknown) => {
+        if (!edge || typeof edge !== 'object') return false;
+        const record = edge as Record<string, unknown>;
+        return typeof record.id === 'string' && typeof record.source === 'string' && typeof record.target === 'string';
+      });
+      if (!validNodes || !validEdges) {
+        throw new Error('Choose a workflow JSON file containing valid nodes and connections.');
+      }
+
+      const nextNodes = importedNodes as Node[];
+      const nextEdges = importedEdges as Edge[];
+      resetCanvasHistory(nextNodes, nextEdges);
+      setNodes(nextNodes);
+      setEdges(nextEdges);
+      setWorkflowId(null);
+      setWorkflowName(typeof candidate.name === 'string' && candidate.name.trim() ? candidate.name.trim() : 'Imported workflow');
+      setWorkflowDescription(typeof candidate.description === 'string' ? candidate.description : '');
+      toast({ title: 'Workflow imported', description: 'Review the canvas, then save it to your workspace.' });
+    } catch (error) {
+      toast({ title: 'Could not import workflow', description: errorMessage(error), variant: 'destructive' });
+    } finally {
+      if (importInputRef.current) importInputRef.current.value = '';
+    }
+  };
+
+  const toggleCanvasFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await reactFlowWrapper.current?.requestFullscreen();
+    } catch {
+      toast({ title: 'Fullscreen unavailable', description: 'Your browser could not open the canvas in fullscreen mode.' });
+    }
+  };
+
   return (
     <AppLayout>
       <div className="h-[calc(100vh-7rem)] flex flex-col">
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          aria-label="Import workflow JSON"
+          onChange={(event) => void importWorkflow(event.target.files?.[0])}
+        />
         {/* Header */}
         <motion.div
           initial={{ opacity: 0, y: -20 }}
@@ -508,8 +675,15 @@ export default function WorkflowsPage() {
                 value={workflowName}
                 onChange={(e) => setWorkflowName(e.target.value)}
                 className="text-lg font-semibold bg-transparent border-none p-0 h-auto focus-visible:ring-0"
+                aria-label="Workflow name"
               />
-              <p className="text-sm text-muted-foreground">Visual Workflow Builder</p>
+              <Input
+                value={workflowDescription}
+                onChange={(event) => setWorkflowDescription(event.target.value)}
+                placeholder="Add a short workflow description"
+                aria-label="Workflow description"
+                className="mt-1 h-7 border-none bg-transparent p-0 text-sm text-muted-foreground shadow-none focus-visible:ring-0"
+              />
             </div>
             <Badge variant="secondary">{workflowId ? 'Saved' : 'Draft'}</Badge>
             {savedWorkflows.length > 0 && (
@@ -527,18 +701,18 @@ export default function WorkflowsPage() {
             <Button variant="ghost" size="sm" onClick={handleNewWorkflow}>New</Button>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" className="gap-2">
+            <Button variant="outline" size="sm" className="gap-2" onClick={undoCanvas} disabled={!canUndo} aria-label="Undo workflow change" title="Undo">
               <Undo className="h-4 w-4" />
             </Button>
-            <Button variant="outline" size="sm" className="gap-2">
+            <Button variant="outline" size="sm" className="gap-2" onClick={redoCanvas} disabled={!canRedo} aria-label="Redo workflow change" title="Redo">
               <Redo className="h-4 w-4" />
             </Button>
             <div className="w-px h-6 bg-border mx-2" />
-            <Button variant="outline" size="sm" className="gap-2">
+            <Button variant="outline" size="sm" className="gap-2" onClick={() => importInputRef.current?.click()}>
               <Upload className="h-4 w-4" />
               Import
             </Button>
-            <Button variant="outline" size="sm" className="gap-2">
+            <Button variant="outline" size="sm" className="gap-2" onClick={exportWorkflow}>
               <Download className="h-4 w-4" />
               Export
             </Button>
@@ -577,7 +751,8 @@ export default function WorkflowsPage() {
                   <TabsContent value="nodes" className="mt-2">
                     <ScrollArea className="h-[calc(100vh-22rem)]">
                       <div className="space-y-2 pr-4">
-                        {Object.entries(nodeTypesConfig).map(([key, config]) => {
+                        {supportedNodeTypes.map((key) => {
+                          const config = nodeTypesConfig[key];
                           const Icon = config.icon;
                           return (
                             <motion.button
@@ -624,6 +799,13 @@ export default function WorkflowsPage() {
                   <TabsContent value="templates" className="mt-2">
                     <ScrollArea className="h-[calc(100vh-22rem)]">
                       <div className="space-y-2 pr-4">
+                        {workflowTemplates.length === 0 && (
+                          <div className="rounded-lg border border-dashed p-4 text-center">
+                            <p className="text-sm font-medium">No templates available</p>
+                            <p className="mt-1 text-xs text-muted-foreground">Start with the trigger on your canvas and add the steps you need.</p>
+                            <Button size="sm" variant="outline" className="mt-3" onClick={handleNewWorkflow}>Start from scratch</Button>
+                          </div>
+                        )}
                         {workflowTemplates.map((template) => (
                           <motion.button
                             key={template.id}
@@ -667,6 +849,7 @@ export default function WorkflowsPage() {
               onConnect={onConnect}
               onNodeClick={onNodeClick}
               onPaneClick={onPaneClick}
+              onInit={setFlowInstance}
               nodeTypes={nodeTypes}
               fitView
               snapToGrid
@@ -684,13 +867,13 @@ export default function WorkflowsPage() {
               />
               
               <Panel position="top-right" className="flex gap-2">
-                <Button variant="outline" size="icon" className="bg-background">
+                <Button variant="outline" size="icon" className="bg-background" aria-label="Zoom in" title="Zoom in" onClick={() => flowInstance?.zoomIn()}>
                   <ZoomIn className="h-4 w-4" />
                 </Button>
-                <Button variant="outline" size="icon" className="bg-background">
+                <Button variant="outline" size="icon" className="bg-background" aria-label="Zoom out" title="Zoom out" onClick={() => flowInstance?.zoomOut()}>
                   <ZoomOut className="h-4 w-4" />
                 </Button>
-                <Button variant="outline" size="icon" className="bg-background">
+                <Button variant="outline" size="icon" className="bg-background" aria-label="Toggle canvas fullscreen" title="Toggle fullscreen" onClick={() => void toggleCanvasFullscreen()}>
                   <Maximize2 className="h-4 w-4" />
                 </Button>
               </Panel>
@@ -726,23 +909,65 @@ export default function WorkflowsPage() {
                     <Label>Type</Label>
                     <Select
                       value={String(selectedNode.data.nodeType ?? 'action')}
-                      onValueChange={(value) => updateSelectedNodeData('nodeType', value)}
+                      onValueChange={(value) => {
+                        updateSelectedNodeData('nodeType', value);
+                        if (value === 'action') {
+                          setNodes((current) => current.map((node) => node.id === selectedNode.id
+                            ? { ...node, data: { ...node.data, agent_type: 'action' } }
+                            : node));
+                        }
+                      }}
                     >
                       <SelectTrigger>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {Object.entries(nodeTypesConfig).map(([key, config]) => (
+                        {supportedNodeTypes.map((key) => {
+                          const config = nodeTypesConfig[key];
+                          return (
                           <SelectItem key={key} value={key}>
                             <div className="flex items-center gap-2">
                               <config.icon className="h-4 w-4" />
                               {config.label}
                             </div>
                           </SelectItem>
-                        ))}
+                          );
+                        })}
                       </SelectContent>
                     </Select>
                   </div>
+
+                  {(selectedNode.data.nodeType === 'agent' || selectedNode.data.nodeType === 'action') && (
+                    <div className="space-y-2">
+                      <Label>Agent specialization</Label>
+                      <Select
+                        value={String(selectedNode.data.agent_type || (selectedNode.data.nodeType === 'action' ? 'action' : 'orchestrator'))}
+                        onValueChange={(value) => setNodes((current) => current.map((node) => node.id === selectedNode.id
+                          ? { ...node, data: { ...node.data, agent_type: value } }
+                          : node))}
+                      >
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {['orchestrator', 'vision', 'reasoning', 'action', 'memory', 'custom'].map((agentType) => (
+                            <SelectItem key={agentType} value={agentType}>{agentType[0].toUpperCase() + agentType.slice(1)}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">The executor will use this specialist type for the step.</p>
+                    </div>
+                  )}
+
+                  {selectedNode.data.nodeType === 'condition' && (
+                    <div className="space-y-2">
+                      <Label>Condition expression</Label>
+                      <Textarea
+                        value={String(selectedNode.data.expression ?? '')}
+                        placeholder="input_data.approved == true"
+                        onChange={(event) => updateSelectedNodeData('expression', event.target.value)}
+                      />
+                      <p className="text-xs text-muted-foreground">Use input_data fields and simple comparisons. Connect the true and false branches from the matching handles.</p>
+                    </div>
+                  )}
                   
                   {selectedNode.data.nodeType === 'integration' && (
                     <>
@@ -809,30 +1034,45 @@ export default function WorkflowsPage() {
           </Sheet>
         </div>
         
+        <Dialog open={showRunInputDialog} onOpenChange={setShowRunInputDialog}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Run workflow</DialogTitle>
+              <DialogDescription>
+                Provide the JSON input for this run. Workflow steps can read these values from the input data.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <Label htmlFor="workflow-run-input">Input data</Label>
+              <Textarea
+                id="workflow-run-input"
+                value={runInputJson}
+                onChange={(event) => setRunInputJson(event.target.value)}
+                className="min-h-40 font-mono text-sm"
+                spellCheck={false}
+                placeholder={'{\n  "request": "Summarize this report"\n}'}
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowRunInputDialog(false)} disabled={isExecuting}>Cancel</Button>
+              <Button onClick={() => void runWorkflow()} disabled={isExecuting}>
+                {isExecuting ? 'Running…' : 'Run workflow'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         {/* Human in the loop dialog */}
         <Dialog open={showHumanInputDialog} onOpenChange={setShowHumanInputDialog}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Human Input Required</DialogTitle>
               <DialogDescription>
-                This workflow has paused and is waiting for your review or input.
+                This execution is suspended. The backend does not support resuming it yet, so no input can be submitted.
               </DialogDescription>
             </DialogHeader>
-            <div className="py-4 space-y-4">
-              <Label>Provide Input to Resume</Label>
-              <Textarea 
-                placeholder="Type your approval, correction, or additional data..." 
-                value={humanInput}
-                onChange={(e) => setHumanInput(e.target.value)}
-                rows={4}
-              />
-            </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setShowHumanInputDialog(false)}>Cancel</Button>
-              <Button onClick={handleSubmitHumanInput} className="gap-2">
-                <Play className="h-4 w-4" />
-                Resume Workflow
-              </Button>
+              <Button onClick={() => setShowHumanInputDialog(false)}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

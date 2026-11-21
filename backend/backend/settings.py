@@ -38,7 +38,7 @@ _DEFAULT_DEV_SECRET = "dev-only-insecure-secret-key-change-me-before-launch-50ch
 SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_DEV_SECRET)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv("DEBUG", "True").lower() in ("true", "1", "yes")
+DEBUG = os.getenv("DEBUG", "False").lower() in ("true", "1", "yes")
 
 if not DEBUG and (
     not SECRET_KEY
@@ -137,6 +137,7 @@ INSTALLED_APPS = [
     "integrations",
     "feedback",
     "billing",
+    "orchestration_contracts",
 ]
 
 # Add performance tracking middleware
@@ -409,6 +410,7 @@ CORS_ALLOW_HEADERS = [
     "user-agent",
     "x-csrftoken",
     "x-requested-with",
+    "x-workspace-id",
 ]
 
 # Django REST Framework
@@ -537,8 +539,11 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 
 # File Upload Settings
-FILE_UPLOAD_MAX_MEMORY_SIZE = 100 * 1024 * 1024  # 100MB
-DATA_UPLOAD_MAX_MEMORY_SIZE = 100 * 1024 * 1024  # 100MB
+MAX_FILE_UPLOAD_SIZE = max(
+    1, int(os.getenv("MAX_FILE_UPLOAD_SIZE", str(50 * 1024 * 1024)))
+)
+FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024  # Stream larger uploads to disk.
+DATA_UPLOAD_MAX_MEMORY_SIZE = MAX_FILE_UPLOAD_SIZE + 5 * 1024 * 1024
 
 # Logging — console-only on Cloud Run / containers (ephemeral FS)
 _log_handlers = ["console"]

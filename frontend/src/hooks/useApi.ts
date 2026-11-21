@@ -251,12 +251,11 @@ export function useMessages(sessionId: string): UseQueryResult<PaginatedResponse
     queryKey: QUERY_KEYS.messages(sessionId),
     queryFn: () => apiClient.getMessages(sessionId),
     enabled: !!sessionId && sessionId !== 'initializing...', // Don't query while initializing
-    refetchInterval: 10000, // Refetch every 10 seconds (less aggressive)
-    staleTime: 0, // Always consider stale
+    refetchInterval: 15000, // WebSocket delivers live messages; this is a recovery sync.
+    staleTime: 10000, // Avoid an extra request when a recent poll or send already refreshed this session.
     retry: (failureCount, error) => {
       // Don't retry on 404 errors (session doesn't exist)
       if (error?.message?.includes('404')) {
-        console.log('Session not found - stopping retries');
         return false;
       }
       return failureCount < 2; // Reduced retries

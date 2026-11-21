@@ -84,9 +84,10 @@ class IntegrationToolRegistry:
 
     @classmethod
     def list_integrations(cls, user=None) -> list[APIIntegration]:
+        if not user or not getattr(user, "is_authenticated", False):
+            return []
         qs = APIIntegration.objects.filter(status="active")
-        if user and getattr(user, "is_authenticated", False):
-            qs = qs.filter(created_by=user)
+        qs = qs.filter(created_by=user)
         return list(qs)
 
     @classmethod

@@ -52,7 +52,6 @@ export function AgentTemplateBuilder() {
   const [saving, setSaving] = useState(false);
 
   const loadAgents = async () => {
-    setLoading(true);
     try {
       const res = await apiClient.getAgents();
       const list = res.results || [];
@@ -65,7 +64,15 @@ export function AgentTemplateBuilder() {
   };
 
   useEffect(() => {
-    loadAgents();
+    let cancelled = false;
+    apiClient.getAgents()
+      .then((res) => {
+        const list = res.results || [];
+        if (!cancelled) setAgents(Array.isArray(list) ? list : []);
+      })
+      .catch(() => { if (!cancelled) toast.error('Failed to load agents'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, []);
 
   const resetNew = () => {

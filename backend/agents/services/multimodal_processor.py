@@ -589,9 +589,19 @@ class MultiModalProcessor:
             extracted_text = ""
 
             if result["format"] == "pdf":
-                extracted_text = await self._extract_pdf_text(document_data)
-            elif result["format"] in ["doc", "docx"]:
+                extracted_text, result["page_count"] = await self._extract_pdf_text(
+                    document_data
+                )
+                if not extracted_text.strip():
+                    result["warning"] = (
+                        "No selectable text was found. Scanned PDFs require OCR before text analysis."
+                    )
+            elif result["format"] == "docx":
                 extracted_text = await self._extract_word_text(document_data)
+            elif result["format"] == "doc":
+                raise ValueError(
+                    "Legacy .doc files are not supported. Save this file as .docx and try again."
+                )
             elif result["format"] == "txt":
                 if isinstance(document_data, UploadedFile):
                     extracted_text = document_data.read().decode("utf-8")
@@ -839,15 +849,47 @@ class MultiModalProcessor:
             logger.warning(f"Video audio extraction failed: {e}")
             return {"error": "Could not extract audio from video"}
 
-    async def _extract_pdf_text(self, pdf_data: UploadedFile | str | bytes) -> str:
-        """Extract text from PDF document."""
-        # Placeholder implementation - would use PyPDF2 or pdfplumber in production
-        return "PDF text extraction not implemented in demo"
+    @staticmethod
+    def _read_document_bytes(document_data: UploadedFile | str | bytes) -> bytes:
+        if isinstance(document_data, UploadedFile):
+            original_position = document_data.tell()
+            try:
+                document_data.seek(0)
+                return document_data.read()
+            finally:
+                document_data.seek(original_position)
+        if isinstance(document_data, str):
+            return Path(document_data).read_bytes()
+        if isinstance(document_data, bytes):
+            return document_data
+        raise TypeError("Document input must be an uploaded file, file path, or bytes.")
+
+    async def _extract_pdf_text(
+        self, pdf_data: UploadedFile | str | bytes
+    ) -> tuple[str, int]:
+        """Extract selectable text and page count from a PDF document."""
+        from pypdf import PdfReader
+
+        reader = PdfReader(
+            io.BytesIO(self._read_document_bytes(pdf_data)), strict=False
+        )
+        if reader.is_encrypted:
+            raise ValueError("Password-protected PDFs cannot be processed.")
+        page_text = [page.extract_text() or "" for page in reader.pages]
+        return "\n\n".join(text for text in page_text if text), len(reader.pages)
 
     async def _extract_word_text(self, doc_data: UploadedFile | str | bytes) -> str:
-        """Extract text from Word document."""
-        # Placeholder implementation - would use python-docx in production
-        return "Word document text extraction not implemented in demo"
+        """Extract paragraphs and table text from a modern Word document."""
+        from docx import Document
+
+        document = Document(io.BytesIO(self._read_document_bytes(doc_data)))
+        parts = [paragraph.text for paragraph in document.paragraphs if paragraph.text]
+        for table in document.tables:
+            for row in table.rows:
+                row_text = " | ".join(cell.text.strip() for cell in row.cells)
+                if row_text.strip(" |\t\n"):
+                    parts.append(row_text)
+        return "\n".join(parts)
 
     async def _analyze_document_structure(self, text: str) -> dict:
         """Analyze document structure (headings, paragraphs, etc.)."""

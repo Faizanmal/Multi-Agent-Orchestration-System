@@ -1,10 +1,8 @@
 import logging
 
-from django.conf import settings
-from django.contrib.auth import get_user_model
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from agents.models import Agent
@@ -13,37 +11,19 @@ from .models import AgentCoordinationSession, CoordinationStrategy
 from .services import CoordinationService
 
 logger = logging.getLogger(__name__)
-User = get_user_model()
-
-
-def _default_user():
-    user, _ = User.objects.get_or_create(
-        email="default@example.com",
-        defaults={
-            "username": "default_user",
-            "first_name": "Default",
-            "last_name": "User",
-        },
-    )
-    return user
 
 
 class CoordinationSessionViewSet(viewsets.ViewSet):
     """Manage multi-agent coordination sessions"""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
+
+    def _owned_session(self, request, pk):
+        return AgentCoordinationSession.objects.get(id=pk, user=request.user)
 
     def list(self, request):
         try:
-            if request.user.is_authenticated:
-                sessions = AgentCoordinationSession.objects.filter(user=request.user)
-            elif settings.DEBUG:
-                sessions = AgentCoordinationSession.objects.all()[:50]
-            else:
-                return Response(
-                    {"error": "Authentication required"},
-                    status=status.HTTP_401_UNAUTHORIZED,
-                )
+            sessions = AgentCoordinationSession.objects.filter(user=request.user)
 
             data = [
                 {
@@ -83,21 +63,11 @@ class CoordinationSessionViewSet(viewsets.ViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            user = request.user if request.user.is_authenticated else None
-            if not user:
-                if settings.DEBUG:
-                    user = _default_user()
-                else:
-                    return Response(
-                        {"error": "Authentication required"},
-                        status=status.HTTP_401_UNAUTHORIZED,
-                    )
-
             session = AgentCoordinationSession.objects.create(
                 name=name,
                 strategy=strategy,
                 config=config or {},
-                user=user,
+                user=request.user,
             )
             return Response(
                 {
@@ -117,7 +87,7 @@ class CoordinationSessionViewSet(viewsets.ViewSet):
 
     def retrieve(self, request, pk=None):
         try:
-            session = AgentCoordinationSession.objects.get(id=pk)
+            session = self._owned_session(request, pk)
             return Response(
                 {
                     "id": str(session.id),
@@ -139,7 +109,7 @@ class CoordinationSessionViewSet(viewsets.ViewSet):
 
     def destroy(self, request, pk=None):
         try:
-            session = AgentCoordinationSession.objects.get(id=pk)
+            session = self._owned_session(request, pk)
             session.delete()
             return Response({"success": True})
         except AgentCoordinationSession.DoesNotExist:
@@ -149,27 +119,47 @@ class CoordinationSessionViewSet(viewsets.ViewSet):
     def coordinate_agents(self, request, pk=None):
         """Coordinate multiple agents for a task using real LLM strategies."""
         try:
-            coordination_session = AgentCoordinationSession.objects.get(id=pk)
+            coordination_session = self._owned_session(request, pk)
 
             agent_ids = request.data.get("agent_ids", [])
             task_description = (request.data.get("task") or "").strip()
             strategy = request.data.get("strategy", coordination_session.strategy)
             use_model_coord = bool(request.data.get("use_model_coordination", False))
 
-            if not agent_ids or not task_description:
+            if (
+                not isinstance(agent_ids, list)
+                or not agent_ids
+                or not all(isinstance(agent_id, str) for agent_id in agent_ids)
+                or not task_description
+            ):
                 return Response(
-                    {"error": "agent_ids and task are required"},
+                    {"error": "agent_ids must be a list of IDs and task is required"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            agents = list(Agent.objects.filter(id__in=agent_ids, is_active=True))
-            if len(agents) != len(agent_ids):  # noqa: SIM102
-                # Allow partial match in DEBUG if some IDs invalid
-                if not agents:
-                    return Response(
-                        {"error": "No active agents found for the given IDs"},
-                        status=status.HTTP_404_NOT_FOUND,
-                    )
+            if len(agent_ids) != len(set(agent_ids)):
+                return Response(
+                    {"error": "agent_ids must not contain duplicates"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            valid_strategies = {choice.value for choice in CoordinationStrategy}
+            if strategy not in valid_strategies:
+                return Response(
+                    {"error": "Invalid coordination strategy"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            agents = list(
+                Agent.objects.filter(
+                    id__in=agent_ids, is_active=True, owner=request.user
+                )
+            )
+            if len(agents) != len(set(agent_ids)):
+                return Response(
+                    {"error": "All agent IDs must belong to you and be active"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
 
             service = CoordinationService()
             result = service.execute_on_coordination_session(
@@ -271,7 +261,7 @@ class CoordinationSessionViewSet(viewsets.ViewSet):
     @action(detail=True, methods=["get"])
     def interactions(self, request, pk=None):
         try:
-            coordination_session = AgentCoordinationSession.objects.get(id=pk)
+            coordination_session = self._owned_session(request, pk)
             interactions = coordination_session.interactions.all()[:100]
             data = [
                 {
@@ -295,7 +285,7 @@ class CoordinationSessionViewSet(viewsets.ViewSet):
     @action(detail=True, methods=["get"])
     def metrics(self, request, pk=None):
         try:
-            coordination_session = AgentCoordinationSession.objects.get(id=pk)
+            coordination_session = self._owned_session(request, pk)
             metrics = list(coordination_session.metrics.all()[:50])
             data = [
                 {

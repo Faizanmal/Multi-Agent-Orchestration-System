@@ -17,7 +17,8 @@ export interface Agent {
   id: string;
   name: string;
   type: 'orchestrator' | 'vision' | 'reasoning' | 'action' | 'memory' | 'custom';
-  status: 'idle' | 'active' | 'processing' | 'error';
+  status: 'idle' | 'active' | 'processing' | 'error' | 'offline';
+  is_active: boolean;
   capabilities: string[];
   configuration?: AgentConfiguration;
   created_at: string;
@@ -44,6 +45,7 @@ export interface Message {
   session: string;
   sender: number | null;
   sender_agent: string | null;
+  sender_agent_name?: string | null;
   content: string;
   message_type: 'text' | 'image' | 'file' | 'command';
   created_at: string;
@@ -54,11 +56,20 @@ export interface Task {
   id: string;
   title: string;
   description: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'failed';
-  assigned_agent: string | null;
-  priority: number;
+  task_type: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
+  assigned_agent: { id: string; name: string } | null;
+  assigned_agent_id?: string | null;
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  session: string;
+  input_data: Record<string, unknown>;
+  output_data: Record<string, unknown>;
   created_at: string;
+  started_at: string | null;
   completed_at: string | null;
+  estimated_duration: number | null;
+  actual_duration: number | null;
+  duration: number | null;
 }
 
 // Workflow interfaces
@@ -215,6 +226,32 @@ export interface CollaborationSession {
   description: string;
   is_public: boolean;
   created_at: string;
+}
+
+export interface CollaborationWorkspace extends CollaborationSession {
+  owner_id: number;
+  is_owner: boolean;
+  member_count: number;
+  last_activity: string;
+}
+
+export interface CollaborationSessionMember {
+  id: string;
+  user: CollaborationUser;
+  role: 'owner' | 'editor' | 'viewer' | 'commenter';
+  permissions: string[];
+  status: 'online' | 'away' | 'offline' | 'busy';
+  last_active: string | null;
+  joined_at: string;
+}
+
+export interface CollaborationComment {
+  id: string;
+  content: string;
+  node_id: string | null;
+  author: CollaborationUser;
+  created_at: string;
+  resolved: boolean;
 }
 
 export interface CollaborationUser {
@@ -444,8 +481,7 @@ class ApiClient {
           this.removeAuthToken();
           // Redirect to login if needed
           if (typeof window !== 'undefined') {
-            // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-          window.location.href = '/login';
+            window.location.assign('/login');
           }
         }
 
@@ -620,6 +656,16 @@ class ApiClient {
 
   public async deleteTask(id: string): Promise<void> {
     await this.client.delete(`/agents/api/tasks/${id}/`);
+  }
+
+  public async executeTask(id: string): Promise<Task> {
+    const response: AxiosResponse<Task> = await this.client.post(`/agents/api/tasks/${id}/execute/`);
+    return response.data;
+  }
+
+  public async cancelTask(id: string): Promise<{ status: string }> {
+    const response = await this.client.post(`/agents/api/tasks/${id}/cancel/`);
+    return response.data;
   }
 
   // Performance APIs
@@ -887,6 +933,11 @@ class ApiClient {
   }
 
   // Real-time Collaboration APIs
+  public async getCollaborationSessions(): Promise<{ sessions: CollaborationWorkspace[] }> {
+    const response = await this.client.get('/agents/api/collaboration/list_sessions/');
+    return response.data;
+  }
+
   public async createCollaborationSession(name: string, description: string = '', isPublic: boolean = false): Promise<{ session_id: string; name: string; description: string; is_public: boolean; created_at: string }> {
     const response = await this.client.post('/agents/api/collaboration/create_session/', {
       name,
@@ -905,7 +956,7 @@ class ApiClient {
     return response.data;
   }
 
-  public async getCollaborationTeamMembers(sessionId: string): Promise<{ members: TeamMember[] }> {
+  public async getCollaborationTeamMembers(sessionId: string): Promise<{ members: CollaborationSessionMember[] }> {
     const response = await this.client.get(`/agents/api/collaboration/${sessionId}/team_members/`);
     return response.data;
   }
@@ -918,7 +969,7 @@ class ApiClient {
     return response.data;
   }
 
-  public async getCollaborationComments(sessionId: string, nodeId?: string): Promise<{ comments: Comment[] }> {
+  public async getCollaborationComments(sessionId: string, nodeId?: string): Promise<{ comments: CollaborationComment[] }> {
     const params = nodeId ? { node_id: nodeId } : {};
     const response = await this.client.get(`/agents/api/collaboration/${sessionId}/comments/`, { params });
     return response.data;
@@ -1197,6 +1248,11 @@ class ApiClient {
     return response.data;
   }
 
+  public async getNotificationPreferences(): Promise<Record<string, unknown>> {
+    const response = await this.client.get('/notifications/api/preferences/');
+    return response.data;
+  }
+
   // Data Pipeline Management APIs
   public async getDataPipelines(): Promise<{ pipelines: Array<Record<string, unknown>> }> {
     const response = await this.client.get('/data-pipelines/api/pipelines/');
@@ -1222,9 +1278,16 @@ class ApiClient {
     return response.data;
   }
 
-  public async getPipelineStatus(id: string): Promise<{ status: string; progress: number; current_step: string; logs: Array<Record<string, unknown>> }> {
+  public async getPipelineStatus(id: string): Promise<{ has_execution?: boolean; id?: string; status: string; progress: number; current_step: string; started_at?: string; records_processed?: number; duration?: number | null; logs: Array<Record<string, unknown>> }> {
     const response = await this.client.get(`/data-pipelines/api/pipelines/${id}/status/`);
     return response.data;
+  }
+
+  public async getRecentPipelineExecutions(): Promise<Array<Record<string, unknown>>> {
+    const response = await this.client.get('/data-pipelines/api/executions/');
+    if (Array.isArray(response.data)) return response.data;
+    const results = (response.data as { results?: unknown } | null)?.results;
+    return Array.isArray(results) ? results as Array<Record<string, unknown>> : [];
   }
 
   public async stopPipeline(id: string): Promise<{ status: string; stopped_at: string }> {
@@ -1239,6 +1302,11 @@ class ApiClient {
 
   public async createDataSource(sourceData: Record<string, unknown>): Promise<Record<string, unknown>> {
     const response = await this.client.post('/data-pipelines/api/sources/', sourceData);
+    return response.data;
+  }
+
+  public async updateDataSource(id: string, sourceData: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await this.client.patch(`/data-pipelines/api/sources/${id}/`, sourceData);
     return response.data;
   }
 
@@ -1745,8 +1813,17 @@ class ApiClient {
     return this.client.post(`/workflow-builder/api/templates/${templateId}/execute/`, data);
   }
   
-  public async getWorkflowExecutions(): Promise<AxiosResponse> {
-    return this.client.get('/workflow-builder/api/executions/');
+  public async getWorkflowExecutions(params?: {
+    status?: string;
+    workflow?: string;
+    initiator?: string;
+    created_after?: string;
+    created_before?: string;
+    approval_required?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<AxiosResponse> {
+    return this.client.get('/workflow-builder/api/executions/', { params });
   }
 
   // Scheduled automations
@@ -1801,6 +1878,8 @@ export const {
   createTask,
   updateTask,
   deleteTask,
+  executeTask,
+  cancelTask,
   getPerformanceMetrics,
   getAgentPerformance,
   chatWithGroq,
@@ -1864,6 +1943,7 @@ export const {
   stopPipeline,
   getDataSources,
   createDataSource,
+  updateDataSource,
   testDataSource,
   getDataQualityRules,
   createDataQualityRule,
@@ -1916,6 +1996,7 @@ export const {
   getMCPToolRecommendations,
   executeMCPToolWithAgentContext,
   // Real-time Collaboration methods
+  getCollaborationSessions,
   createCollaborationSession,
   inviteCollaborator,
   getCollaborationTeamMembers,

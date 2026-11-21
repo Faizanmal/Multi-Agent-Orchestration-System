@@ -10,6 +10,8 @@ import { toast } from '@/hooks/use-toast';
 import { AppLayout } from '@/components/layout/AppLayout';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const PRO_PRICE_ID = process.env.NEXT_PUBLIC_STRIPE_PRICE_PRO || '';
+const PREMIUM_PRICE_ID = process.env.NEXT_PUBLIC_STRIPE_PRICE_PREMIUM || '';
 
 export default function BillingSettingsPage() {
   const [isUpgrading, setIsUpgrading] = useState(false);
@@ -18,6 +20,7 @@ export default function BillingSettingsPage() {
   const [usedMessages, setUsedMessages] = useState('0');
   const [totalMessages, setTotalMessages] = useState('100');
   const [stripeConfigured, setStripeConfigured] = useState(false);
+  const [billingLoaded, setBillingLoaded] = useState(false);
 
   useEffect(() => {
     const load = async () => {
@@ -36,12 +39,18 @@ export default function BillingSettingsPage() {
         setStripeConfigured(!!data.stripe_configured);
       } catch {
         /* keep defaults */
+      } finally {
+        setBillingLoaded(true);
       }
     };
     load();
   }, []);
 
   const handleUpgrade = async (priceId: string) => {
+    if (!stripeConfigured || !priceId) {
+      toast({ title: 'Checkout unavailable', description: 'Paid plan checkout is not configured yet.', variant: 'destructive' });
+      return;
+    }
     setIsUpgrading(true);
     try {
       const { trackEvent } = await import('@/lib/analytics');
@@ -68,6 +77,34 @@ export default function BillingSettingsPage() {
     } catch (error) {
       console.error('Error creating checkout session:', error);
       toast({ title: 'Billing error', description: 'Could not start checkout.', variant: 'destructive' });
+    } finally {
+      setIsUpgrading(false);
+    }
+  };
+
+  const handleManageBilling = async () => {
+    setIsUpgrading(true);
+    try {
+      const token = localStorage.getItem('access_token');
+      const response = await fetch(`${API_BASE}/api/billing/customer-portal/`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({}),
+      });
+      const data = await response.json();
+      if (!response.ok || typeof data.url !== 'string' || !data.url.startsWith('https://')) {
+        throw new Error(data.error || 'Billing portal is unavailable.');
+      }
+      window.location.assign(data.url);
+    } catch (error) {
+      toast({
+        title: 'Could not open billing portal',
+        description: error instanceof Error ? error.message : 'Please try again later.',
+        variant: 'destructive',
+      });
     } finally {
       setIsUpgrading(false);
     }
@@ -124,17 +161,23 @@ export default function BillingSettingsPage() {
           <Card className="shadow-sm border-slate-200 dark:border-slate-800">
             <CardHeader>
               <CardTitle className="text-xl">Payment Method</CardTitle>
-              <CardDescription>Securely managed by Stripe</CardDescription>
+              <CardDescription>Update payment methods and subscriptions through Stripe.</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col items-center justify-center py-6 text-center">
               <div className="h-12 w-12 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center mb-3">
                 <CreditCard className="h-6 w-6 text-slate-400" />
               </div>
               <p className="text-sm text-muted-foreground mb-4">
-                {stripeConfigured ? 'No payment method on file' : 'Stripe keys not configured yet'}
+              {!billingLoaded
+                  ? 'Loading billing status…'
+                  : !stripeConfigured
+                  ? 'Paid billing is unavailable right now.'
+                  : plan === 'free'
+                    ? 'A payment method is collected when you start a paid plan.'
+                    : 'Manage payment details in the billing portal.'}
               </p>
-              <Button variant="outline" className="w-full" disabled={!stripeConfigured}>
-                Add Payment Method
+              <Button variant="outline" className="w-full" disabled={!billingLoaded || !stripeConfigured || plan === 'free' || isUpgrading} onClick={handleManageBilling}>
+                {isUpgrading ? 'Opening…' : 'Manage billing'}
               </Button>
             </CardContent>
           </Card>
@@ -143,7 +186,11 @@ export default function BillingSettingsPage() {
         <div className="mb-6">
           <h2 className="text-2xl font-bold tracking-tight">Upgrade Your Plan</h2>
           <p className="text-muted-foreground mt-1">
-            Scale your multi-agent workflows with higher limits and advanced features.
+            {!billingLoaded
+              ? 'Loading billing availability…'
+              : stripeConfigured && (PRO_PRICE_ID || PREMIUM_PRICE_ID)
+              ? 'Subscription pricing and terms are shown before you confirm checkout.'
+              : 'Paid checkout is unavailable right now. You can continue using your current plan.'}
           </p>
         </div>
 
@@ -156,10 +203,7 @@ export default function BillingSettingsPage() {
             </CardHeader>
             <CardContent>
               <ul className="space-y-3 text-sm">
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-slate-400" /> 1 Workspace</li>
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-slate-400" /> Up to 3 Agents</li>
                 <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-slate-400" /> 100 messages / month</li>
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-slate-400" /> Community Support</li>
               </ul>
             </CardContent>
             <CardFooter>
@@ -175,25 +219,22 @@ export default function BillingSettingsPage() {
             </div>
             <CardHeader>
               <CardTitle>Pro</CardTitle>
-              <div className="text-3xl font-bold mt-2">$49<span className="text-sm text-muted-foreground font-normal">/month</span></div>
+              <div className="text-2xl font-bold mt-2">Price shown at checkout</div>
               <CardDescription className="pt-2">For startups building production workflows.</CardDescription>
             </CardHeader>
             <CardContent>
               <ul className="space-y-3 text-sm">
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-500" /> Unlimited Workspaces</li>
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-500" /> Unlimited Agents</li>
                 <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-500" /> 10,000 messages / month</li>
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-500" /> Priority Email Support</li>
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-500" /> Advanced Plugins Access</li>
+                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-500" /> Monthly usage metering</li>
               </ul>
             </CardContent>
             <CardFooter>
               <Button
                 className="w-full bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white"
-                onClick={() => handleUpgrade(process.env.NEXT_PUBLIC_STRIPE_PRICE_PRO || 'price_pro')}
-                disabled={isUpgrading || plan === 'pro'}
+                onClick={() => handleUpgrade(PRO_PRICE_ID)}
+                disabled={!billingLoaded || isUpgrading || plan === 'pro' || !stripeConfigured || !PRO_PRICE_ID}
               >
-                {plan === 'pro' ? 'Current Plan' : isUpgrading ? 'Loading...' : 'Upgrade to Pro'}
+                {plan === 'pro' ? 'Current Plan' : !billingLoaded ? 'Loading billing…' : isUpgrading ? 'Loading...' : stripeConfigured && PRO_PRICE_ID ? 'Upgrade to Pro' : 'Checkout unavailable'}
               </Button>
             </CardFooter>
           </Card>
@@ -201,22 +242,23 @@ export default function BillingSettingsPage() {
           <Card className="border-slate-200 dark:border-slate-800">
             <CardHeader>
               <CardTitle>Premium</CardTitle>
-              <div className="text-3xl font-bold mt-2">Custom</div>
-              <CardDescription className="pt-2">For large-scale, custom infrastructure.</CardDescription>
+              <div className="text-2xl font-bold mt-2">Price shown at checkout</div>
+              <CardDescription className="pt-2">Higher monthly message allowance.</CardDescription>
             </CardHeader>
             <CardContent>
               <ul className="space-y-3 text-sm">
                 <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-slate-400" /> 1,000,000 messages / month</li>
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-slate-400" /> Dedicated Groq Instances</li>
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-slate-400" /> SSO & Audit Logs</li>
-                <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-slate-400" /> Dedicated Support</li>
               </ul>
             </CardContent>
             <CardFooter>
-              <Button variant="outline" className="w-full gap-2" asChild>
-                <a href="mailto:support@multiagent.ai">
-                  Contact Sales <ArrowUpRight className="h-4 w-4" />
-                </a>
+              <Button
+                variant="outline"
+                className="w-full gap-2"
+                onClick={() => handleUpgrade(PREMIUM_PRICE_ID)}
+                disabled={!billingLoaded || isUpgrading || plan === 'premium' || !stripeConfigured || !PREMIUM_PRICE_ID}
+              >
+                {plan === 'premium' ? 'Current Plan' : !billingLoaded ? 'Loading billing…' : isUpgrading ? 'Loading...' : stripeConfigured && PREMIUM_PRICE_ID ? 'Upgrade to Premium' : 'Checkout unavailable'}
+                <ArrowUpRight className="h-4 w-4" />
               </Button>
             </CardFooter>
           </Card>

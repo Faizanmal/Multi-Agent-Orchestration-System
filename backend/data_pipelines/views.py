@@ -1,14 +1,16 @@
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .models import DataPipeline, DataQualityRule, DataSource
+from .models import DataPipeline, DataQualityRule, DataSource, PipelineExecution
 from .serializers import (
     DataPipelineSerializer,
     DataQualityRuleSerializer,
     DataSourceSerializer,
+    PipelineExecutionSerializer,
 )
 
 
@@ -38,37 +40,62 @@ class DataPipelineDetailView(generics.RetrieveUpdateDestroyAPIView):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def execute_pipeline_view(request, pk):
-    """Execute data pipeline"""
+    """Return an explicit capability error until an execution engine is configured."""
     get_object_or_404(DataPipeline, pk=pk, user=request.user)
-
-    # Implementation for pipeline execution would go here
     return Response(
         {
-            "execution_id": "exec-123",
-            "status": "running",
-            "started_at": "2024-01-01T00:00:00Z",
-        }
+            "error": "Pipeline execution is not available yet.",
+            "code": "pipeline_execution_unavailable",
+        },
+        status=503,
     )
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def pipeline_status_view(request, pk):
-    """Get pipeline execution status"""
-    get_object_or_404(DataPipeline, pk=pk, user=request.user)
+    """Return the most recent persisted execution state for an owned pipeline."""
+    pipeline = get_object_or_404(DataPipeline, pk=pk, user=request.user)
+    execution = pipeline.executions.first()
+    if execution is None:
+        return Response(
+            {
+                "has_execution": False,
+                "status": pipeline.status,
+                "progress": 0,
+                "current_step": "",
+                "logs": [],
+            }
+        )
+    data = dict(PipelineExecutionSerializer(execution).data)
+    data["has_execution"] = True
+    data["progress"] = data.pop("progress_percentage", 0)
+    data["logs"] = []
+    return Response(data)
 
-    return Response(
-        {"status": "completed", "progress": 100, "current_step": "Finished", "logs": []}
-    )
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def recent_pipeline_executions_view(request):
+    """List the latest persisted runs across the requester's pipelines."""
+    executions = PipelineExecution.objects.filter(
+        pipeline__user=request.user
+    ).select_related("pipeline")[:100]
+    return Response(PipelineExecutionSerializer(executions, many=True).data)
 
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def stop_pipeline_view(request, pk):
-    """Stop pipeline execution"""
-    get_object_or_404(DataPipeline, pk=pk, user=request.user)
-
-    return Response({"status": "stopped", "stopped_at": "2024-01-01T00:00:00Z"})
+    """Cancel a currently running execution owned by the requesting user."""
+    pipeline = get_object_or_404(DataPipeline, pk=pk, user=request.user)
+    execution = pipeline.executions.filter(status="running").first()
+    if execution is None:
+        return Response({"error": "There is no running execution to stop."}, status=409)
+    execution.status = "cancelled"
+    execution.completed_at = timezone.now()
+    execution.save(update_fields=["status", "completed_at"])
+    return Response({"status": execution.status, "stopped_at": execution.completed_at})
 
 
 class DataSourceListCreateView(generics.ListCreateAPIView):

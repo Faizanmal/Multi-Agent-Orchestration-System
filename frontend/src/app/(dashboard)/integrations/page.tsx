@@ -22,7 +22,6 @@ import {
   Mail,
   Calendar,
   Shield,
-  Copy,
   Eye,
   EyeOff,
   TestTube,
@@ -44,8 +43,6 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Switch } from '@/components/ui/switch';
-import { Separator } from '@/components/ui/separator';
 import { Progress } from '@/components/ui/progress';
 import {
   Select,
@@ -327,7 +324,7 @@ const INTEGRATION_DEFAULTS: Record<string, {
     hint: 'Google OAuth with Calendar scope. Paste access_token JSON (add refresh_token for lasting access).',
   },
   webhook: {
-    endpoint: 'https://example.com/webhook',
+    endpoint: '',
     authLabel: 'Optional Bearer Token',
     placeholder: 'leave blank if none',
     hint: 'Set the webhook URL as the endpoint. Token is optional Authorization header.',
@@ -343,6 +340,7 @@ export default function IntegrationsPage() {
   const [category, setCategory] = useState('all');
   const [showConnectDialog, setShowConnectDialog] = useState(false);
   const [selectedIntegration, setSelectedIntegration] = useState<IntegrationUI | null>(null);
+  const [editingIntegrationId, setEditingIntegrationId] = useState<string | null>(null);
   
   // New Integration Form State
   const [newIntegrationType, setNewIntegrationType] = useState('');
@@ -386,7 +384,7 @@ export default function IntegrationsPage() {
           icon: matchedIcon,
           category: item.category || 'ai',
           status: item.status === 'active' ? 'connected' : (item.status || 'disconnected'),
-          lastSync: item.last_sync || 'Just now'
+          lastSync: item.last_sync || 'Not synced yet'
         };
       });
       setIntegrations(mappedIntegrations);
@@ -479,6 +477,7 @@ export default function IntegrationsPage() {
   };
 
   const resetConnectForm = () => {
+    setEditingIntegrationId(null);
     setNewIntegrationType('');
     setNewIntegrationKey('');
     setNewIntegrationName('');
@@ -486,10 +485,28 @@ export default function IntegrationsPage() {
     setNewIntegrationExtra({});
   };
 
+  const startIntegrationUpdate = (integration: IntegrationUI) => {
+    const providerId = integration.description || '';
+    setEditingIntegrationId(integration.id);
+    setNewIntegrationType(providerId);
+    setNewIntegrationName(integration.name);
+    setNewIntegrationEndpoint(integration.endpoint || INTEGRATION_DEFAULTS[providerId]?.endpoint || '');
+    setNewIntegrationKey('');
+    setNewIntegrationExtra({});
+    setShowApiKey(false);
+    setSelectedIntegration(null);
+    setShowConnectDialog(true);
+  };
+
   const canConnect = () => {
     if (!newIntegrationType) return false;
     if (newIntegrationType === 'webhook') {
-      return Boolean(newIntegrationEndpoint || INTEGRATION_DEFAULTS.webhook?.endpoint);
+      try {
+        const url = new URL(newIntegrationEndpoint);
+        return url.protocol === 'https:' || url.protocol === 'http:';
+      } catch {
+        return false;
+      }
     }
     if (!newIntegrationKey) return false;
     if (newIntegrationType === 'jira' && !newIntegrationExtra.email) return false;
@@ -736,7 +753,7 @@ export default function IntegrationsPage() {
                             </Button>
                           ) : (
                             <Button className="flex-1" variant="outline" onClick={() => setSelectedIntegration(integration)}>
-                              Sync Now
+                              Configure
                             </Button>
                           )}
                           <Button 
@@ -840,15 +857,15 @@ export default function IntegrationsPage() {
         <Dialog open={showConnectDialog} onOpenChange={setShowConnectDialog}>
           <DialogContent className="max-w-xl">
             <DialogHeader>
-              <DialogTitle>Add Integration</DialogTitle>
+              <DialogTitle>{editingIntegrationId ? 'Replace integration credentials' : 'Add Integration'}</DialogTitle>
               <DialogDescription>
-                Connect a new service to your agent platform
+                {editingIntegrationId ? 'Enter the complete new credentials. Existing secrets are never displayed.' : 'Connect a new service to your agent platform'}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
               <div className="space-y-2">
                 <Label>Select Integration</Label>
-                <Select value={newIntegrationType} onValueChange={(v) => {
+                <Select value={newIntegrationType} disabled={Boolean(editingIntegrationId)} onValueChange={(v) => {
                   setNewIntegrationType(v);
                   const defaults = INTEGRATION_DEFAULTS[v];
                   setNewIntegrationEndpoint(defaults?.endpoint || '');
@@ -1018,28 +1035,37 @@ export default function IntegrationsPage() {
                       outlook: 'outlook',
                       dropbox: 'dropbox',
                     };
-                    await apiClient.createAPIIntegration({
-                      name: newIntegrationName || template?.name || 'New Integration',
-                      type: newIntegrationType === 'webhook' ? 'Webhook' : 'REST',
-                      category: categoryMap[template?.type || ''] || 'Other',
-                      endpoint: newIntegrationEndpoint || defaults?.endpoint || 'https://api.example.com',
-                      description: descriptionMap[newIntegrationType] || newIntegrationType,
-                      authentication,
-                      status: 'active',
-                    });
+                    const wasEditing = Boolean(editingIntegrationId);
+                    if (editingIntegrationId) {
+                      await apiClient.updateAPIIntegration(editingIntegrationId, {
+                        name: newIntegrationName || template?.name || 'Integration',
+                        endpoint: newIntegrationEndpoint || defaults?.endpoint || '',
+                        authentication,
+                      });
+                    } else {
+                      await apiClient.createAPIIntegration({
+                        name: newIntegrationName || template?.name || 'New Integration',
+                        type: newIntegrationType === 'webhook' ? 'Webhook' : 'REST',
+                        category: categoryMap[template?.type || ''] || 'Other',
+                        endpoint: newIntegrationEndpoint || defaults?.endpoint || '',
+                        description: descriptionMap[newIntegrationType] || newIntegrationType,
+                        authentication,
+                        status: 'active',
+                      });
+                    }
                     setShowConnectDialog(false);
                     resetConnectForm();
                     await loadIntegrations();
-                    toast({ title: 'Integration connected', description: `${template?.name || 'Service'} is ready to use.` });
+                    toast({ title: wasEditing ? 'Credentials updated' : 'Integration connected', description: `${template?.name || 'Service'} is ready to use.` });
                   } catch (error: unknown) {
-                    toast({ title: 'Failed to connect', description: axiosErrorDetail(error) || errorMessage(error), variant: 'destructive' });
+                    toast({ title: editingIntegrationId ? 'Could not update credentials' : 'Failed to connect', description: axiosErrorDetail(error) || errorMessage(error), variant: 'destructive' });
                   } finally {
                     setIsCreating(false);
                   }
                 }}
               >
                 {isCreating ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
-                Connect
+                {editingIntegrationId ? 'Update credentials' : 'Connect'}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -1055,9 +1081,7 @@ export default function IntegrationsPage() {
                     <selectedIntegration.icon className="h-5 w-5" />
                     {selectedIntegration.name} Settings
                   </DialogTitle>
-                  <DialogDescription>
-                    Configure your {selectedIntegration.name} integration
-                  </DialogDescription>
+                  <DialogDescription>Review the connection status, test the connection, or replace its credentials.</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-4">
                   <div className="flex items-center justify-between p-4 rounded-lg bg-muted/50">
@@ -1069,39 +1093,16 @@ export default function IntegrationsPage() {
                     </div>
                     {getStatusBadge(selectedIntegration.status)}
                   </div>
-                  {selectedIntegration.apiKey && (
-                    <div className="space-y-2">
-                      <Label>API Key</Label>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          type={showApiKey ? 'text' : 'password'}
-                          value={selectedIntegration.apiKey}
-                          readOnly
-                          className="font-mono"
-                        />
-                        <Button variant="outline" size="icon" onClick={() => setShowApiKey(!showApiKey)}>
-                          {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </Button>
-                        <Button variant="outline" size="icon">
-                          <Copy className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                  <Separator />
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="font-medium">Auto-sync</p>
-                      <p className="text-sm text-muted-foreground">Automatically sync data</p>
-                    </div>
-                    <Switch defaultChecked />
-                  </div>
+                  <p className="text-sm text-muted-foreground">Credentials are stored securely and never shown here. Use “Replace credentials” to rotate them.</p>
                 </div>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => setSelectedIntegration(null)}>
                     Close
                   </Button>
-                  <Button>Save Changes</Button>
+                  <Button variant="outline" onClick={() => void handleTestIntegration(selectedIntegration.id)} disabled={testingId === selectedIntegration.id}>
+                    {testingId === selectedIntegration.id ? 'Testing…' : 'Test connection'}
+                  </Button>
+                  <Button onClick={() => startIntegrationUpdate(selectedIntegration)}>Replace credentials</Button>
                 </DialogFooter>
               </>
             )}

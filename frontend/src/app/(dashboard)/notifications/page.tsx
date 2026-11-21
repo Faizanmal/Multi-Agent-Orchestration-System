@@ -7,7 +7,6 @@ import {
   Bell,
   Check,
   CheckCheck,
-  Trash2,
   Settings,
   Search,
   MoreVertical,
@@ -19,7 +18,6 @@ import {
   GitBranch,
   Shield,
   CreditCard,
-  Archive,
   Star,
   StarOff,
   Volume2,
@@ -39,7 +37,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
@@ -72,11 +69,13 @@ interface UiNotification {
   action?: { label: string; href: string };
 }
 
-const notificationPreferences = [
-  { category: 'Agents', items: ['Agent completed', 'Agent failed', 'Agent started'] },
-  { category: 'Workflows', items: ['Workflow completed', 'Workflow failed', 'Workflow scheduled'] },
-  { category: 'System', items: ['Errors', 'Warnings', 'Security alerts'] },
-  { category: 'Billing', items: ['Payment received', 'Invoice due', 'Usage alerts'] },
+const notificationPreferenceItems = [
+  { title: 'Email notifications', description: 'Allow account notifications to be sent by email.', key: 'email_enabled', fallback: true },
+  { title: 'System emails', description: 'Receive service and security messages by email.', key: 'email_system', fallback: true },
+  { title: 'Product updates', description: 'Receive optional product announcements by email.', key: 'email_marketing', fallback: false },
+  { title: 'Push notifications', description: 'Allow notifications through configured push subscriptions.', key: 'push_enabled', fallback: true },
+  { title: 'In-app notifications', description: 'Show notifications in your workspace.', key: 'in_app_enabled', fallback: true },
+  { title: 'In-app notification sound', description: 'Play a sound for in-app notifications.', key: 'in_app_sound', fallback: true },
 ];
 
 function formatRelativeTime(value?: string | null): string {
@@ -140,6 +139,10 @@ export default function NotificationsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [notificationPrefs, setNotificationPrefs] = useState<Record<string, boolean>>({});
+  const [preferencesLoading, setPreferencesLoading] = useState(true);
+  const [preferencesError, setPreferencesError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState('all');
 
   const loadNotifications = useCallback(async () => {
     try {
@@ -179,8 +182,13 @@ export default function NotificationsPage() {
         return bTime - aTime;
       });
 
+      let savedStarIds: string[] = [];
+      try {
+        const parsed: unknown = JSON.parse(localStorage.getItem('starred_notification_ids') || '[]');
+        if (Array.isArray(parsed)) savedStarIds = parsed.filter((id): id is string => typeof id === 'string');
+      } catch { /* ignore invalid browser storage */ }
       setNotificationList((prev) => {
-        const starredIds = new Set(prev.filter((n) => n.starred).map((n) => n.id));
+        const starredIds = new Set([...prev.filter((n) => n.starred).map((n) => n.id), ...savedStarIds]);
         return sorted.map((n) => ({
           ...n,
           starred: starredIds.has(n.id),
@@ -198,6 +206,34 @@ export default function NotificationsPage() {
   useEffect(() => {
     setTimeout(() => { loadNotifications(); }, 0)
   }, [loadNotifications]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiClient.getNotificationPreferences().then((data) => {
+      if (!cancelled) {
+        setNotificationPrefs(Object.fromEntries(Object.entries(data).filter(([, value]) => typeof value === 'boolean')) as Record<string, boolean>);
+      }
+    }).catch(() => {
+      if (!cancelled) setPreferencesError('Could not load notification preferences.');
+    }).finally(() => {
+      if (!cancelled) setPreferencesLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  const updatePreference = async (key: string, enabled: boolean) => {
+    const previous = notificationPrefs[key] ?? false;
+    setNotificationPrefs((current) => ({ ...current, [key]: enabled }));
+    setPreferencesError(null);
+    try {
+      const saved = await apiClient.updateNotificationPreferences({ [key]: enabled });
+      setNotificationPrefs(Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === 'boolean')) as Record<string, boolean>);
+      toast.success('Notification preference saved');
+    } catch {
+      setNotificationPrefs((current) => ({ ...current, [key]: previous }));
+      setPreferencesError('Could not save this preference. Please try again.');
+    }
+  };
 
   const unreadCount = notificationList.filter((n) => !n.read).length;
   const starredCount = notificationList.filter((n) => n.starred).length;
@@ -239,8 +275,15 @@ export default function NotificationsPage() {
   const markAllAsRead = async () => {
     try {
       setActionLoading(true);
-      await apiClient.markAllNotificationsRead();
-      setNotificationList((list) => list.map((n) => ({ ...n, read: true })));
+      const unread = notificationList.filter((notification) => !notification.read);
+      const results = await Promise.allSettled(unread.map((notification) => (
+        notification.source === 'agent'
+          ? apiClient.markNotificationAsRead(notification.id)
+          : apiClient.markNotificationRead(notification.id)
+      )));
+      const updatedIds = new Set(unread.filter((_, index) => results[index].status === 'fulfilled').map((notification) => notification.id));
+      setNotificationList((list) => list.map((notification) => updatedIds.has(notification.id) ? { ...notification, read: true } : notification));
+      if (results.some((result) => result.status === 'rejected')) throw new Error('Some notifications could not be updated');
       toast.success('All notifications marked as read');
     } catch (err) {
       console.error('Failed to mark all as read:', err);
@@ -251,13 +294,9 @@ export default function NotificationsPage() {
   };
 
   const toggleStarred = (id: string) => {
-    setNotificationList((list) =>
-      list.map((n) => (n.id === id ? { ...n, starred: !n.starred } : n))
-    );
-  };
-
-  const deleteNotification = (id: string) => {
-    setNotificationList((list) => list.filter((n) => n.id !== id));
+    const next = notificationList.map((notification) => notification.id === id ? { ...notification, starred: !notification.starred } : notification);
+    setNotificationList(next);
+    localStorage.setItem('starred_notification_ids', JSON.stringify(next.filter((notification) => notification.starred).map((notification) => notification.id)));
   };
 
   const renderNotificationRow = (
@@ -378,18 +417,6 @@ export default function NotificationsPage() {
                 <Star className="h-4 w-4 mr-2" />
                 {notification.starred ? 'Unstar' : 'Star'}
               </DropdownMenuItem>
-              <DropdownMenuItem>
-                <Archive className="h-4 w-4 mr-2" />
-                Archive
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                className="text-destructive"
-                onClick={() => deleteNotification(notification.id)}
-              >
-                <Trash2 className="h-4 w-4 mr-2" />
-                Delete
-              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -432,13 +459,13 @@ export default function NotificationsPage() {
               )}
               Mark All Read
             </Button>
-            <Button variant="outline" size="icon">
+            <Button variant="outline" size="icon" aria-label="Notification settings" onClick={() => setActiveTab('settings')}>
               <Settings className="h-4 w-4" />
             </Button>
           </div>
         </div>
 
-        <Tabs defaultValue="all" className="space-y-6">
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
           <div className="flex flex-col sm:flex-row gap-4">
             <TabsList>
               <TabsTrigger value="all">All</TabsTrigger>
@@ -599,34 +626,31 @@ export default function NotificationsPage() {
           </TabsContent>
 
           <TabsContent value="settings" className="space-y-6">
-            {notificationPreferences.map((category) => (
-              <Card key={category.category}>
+            <Card>
                 <CardHeader>
-                  <CardTitle className="text-lg">{category.category}</CardTitle>
+                  <CardTitle className="text-lg">Delivery preferences</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {category.items.map((item, index) => (
-                    <React.Fragment key={item}>
+                  {preferencesError && <p role="status" className="text-sm text-destructive">{preferencesError}</p>}
+                  {preferencesLoading ? <p className="text-sm text-muted-foreground">Loading preferences...</p> : notificationPreferenceItems.map((item, index) => (
+                    <React.Fragment key={item.key}>
                       <div className="flex items-center justify-between">
                         <div>
-                          <p className="font-medium">{item}</p>
+                          <p className="font-medium">{item.title}</p>
                           <p className="text-sm text-muted-foreground">
-                            Receive notifications for {item.toLowerCase()}
+                            {item.description}
                           </p>
                         </div>
                         <div className="flex items-center gap-4">
-                          <div className="flex items-center gap-2">
-                            <Volume2 className="h-4 w-4 text-muted-foreground" />
-                            <Switch defaultChecked />
-                          </div>
+                          {item.key === 'in_app_sound' && <Volume2 className="h-4 w-4 text-muted-foreground" />}
+                          <Switch disabled={preferencesLoading} checked={notificationPrefs[item.key] ?? item.fallback} onCheckedChange={(enabled) => void updatePreference(item.key, enabled)} />
                         </div>
                       </div>
-                      {index < category.items.length - 1 && <Separator />}
+                      {index < notificationPreferenceItems.length - 1 && <Separator />}
                     </React.Fragment>
                   ))}
                 </CardContent>
-              </Card>
-            ))}
+            </Card>
           </TabsContent>
         </Tabs>
       </motion.div>

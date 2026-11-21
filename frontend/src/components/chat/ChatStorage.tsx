@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -21,22 +21,84 @@ interface ChatStorageProps {
   className?: string;
 }
 
+interface SavedChat {
+  name: string;
+  messages: ChatMessage[];
+}
+
+const SAVED_CHATS_KEY = 'groq_inference_chats';
+const EMPTY_SAVED_CHATS: SavedChat[] = [];
+let cachedSavedChatsJson: string | null | undefined;
+let cachedSavedChats = EMPTY_SAVED_CHATS;
+const savedChatsListeners = new Set<() => void>();
+
+function parseSavedChats(serialized: string | null): SavedChat[] {
+  if (!serialized) return EMPTY_SAVED_CHATS;
+  try {
+    const parsed: unknown = JSON.parse(serialized);
+    if (!Array.isArray(parsed)) return EMPTY_SAVED_CHATS;
+    return parsed.map((item, index): SavedChat =>
+      Array.isArray(item)
+        ? { name: `Saved chat ${index + 1}`, messages: item as ChatMessage[] }
+        : {
+            name: typeof item?.name === 'string' ? item.name : `Saved chat ${index + 1}`,
+            messages: Array.isArray(item?.messages) ? item.messages : [],
+          }
+    );
+  } catch (error) {
+    console.error('Error loading stored chats:', error);
+    return EMPTY_SAVED_CHATS;
+  }
+}
+
+function getSavedChatsSnapshot(): SavedChat[] {
+  if (typeof window === 'undefined') return EMPTY_SAVED_CHATS;
+  try {
+    const serialized = window.localStorage.getItem(SAVED_CHATS_KEY);
+    if (serialized !== cachedSavedChatsJson) {
+      cachedSavedChatsJson = serialized;
+      cachedSavedChats = parseSavedChats(serialized);
+    }
+  } catch {
+    return EMPTY_SAVED_CHATS;
+  }
+  return cachedSavedChats;
+}
+
+function subscribeToSavedChats(listener: () => void) {
+  savedChatsListeners.add(listener);
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === SAVED_CHATS_KEY || event.key === null) {
+      cachedSavedChatsJson = undefined;
+      listener();
+    }
+  };
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    savedChatsListeners.delete(listener);
+    window.removeEventListener('storage', handleStorage);
+  };
+}
+
+function saveStoredChats(chats: SavedChat[]) {
+  const serialized = JSON.stringify(chats);
+  window.localStorage.setItem(SAVED_CHATS_KEY, serialized);
+  cachedSavedChatsJson = serialized;
+  cachedSavedChats = chats;
+  savedChatsListeners.forEach((listener) => listener());
+}
+
+function clearStoredChats() {
+  window.localStorage.removeItem(SAVED_CHATS_KEY);
+  cachedSavedChatsJson = null;
+  cachedSavedChats = EMPTY_SAVED_CHATS;
+  savedChatsListeners.forEach((listener) => listener());
+}
+
 export function ChatStorage({ className }: ChatStorageProps) {
   const { messages } = useWebSocketContext();
-  const [storedChats, setStoredChats] = useState<ChatMessage[][]>([]);
+  const storedChats = useSyncExternalStore(subscribeToSavedChats, getSavedChatsSnapshot, () => EMPTY_SAVED_CHATS);
   const [currentChatName, setCurrentChatName] = useState('');
-
-  // Load stored chats from localStorage on mount
-  useEffect(() => {
-    const saved = localStorage.getItem('groq_inference_chats');
-    if (saved) {
-      try {
-        setTimeout(() => { setStoredChats(JSON.parse(saved)); }, 0)
-      } catch (error) {
-        console.error('Error loading stored chats:', error);
-      }
-    }
-  }, []);
 
   // Save current chat
   const saveCurrentChat = () => {
@@ -44,11 +106,10 @@ export function ChatStorage({ className }: ChatStorageProps) {
       return;
     }
 
-    const newChat = [...messages];
+    const newChat: SavedChat = { name: currentChatName.trim() || `Chat ${new Date().toLocaleDateString()}`, messages: [...messages] };
     const updatedChats = [...storedChats, newChat];
     
-    setStoredChats(updatedChats);
-    localStorage.setItem('groq_inference_chats', JSON.stringify(updatedChats));
+    saveStoredChats(updatedChats);
     setCurrentChatName('');
     
     console.log('Chat saved successfully');
@@ -56,7 +117,7 @@ export function ChatStorage({ className }: ChatStorageProps) {
 
   // Export chat as JSON
   const exportChat = (chatIndex?: number) => {
-    const chatToExport = chatIndex !== undefined ? storedChats[chatIndex] : messages;
+    const chatToExport = chatIndex !== undefined ? storedChats[chatIndex]?.messages || [] : messages;
     const dataStr = JSON.stringify(chatToExport, null, 2);
     const dataUri = 'data:application/json;charset=utf-8,'+ encodeURIComponent(dataStr);
     const exportFileDefaultName = `chat-${new Date().toISOString().split('T')[0]}.json`;
@@ -69,7 +130,7 @@ export function ChatStorage({ className }: ChatStorageProps) {
 
   // Export chat as text
   const exportChatAsText = (chatIndex?: number) => {
-    const chatToExport = chatIndex !== undefined ? storedChats[chatIndex] : messages;
+    const chatToExport = chatIndex !== undefined ? storedChats[chatIndex]?.messages || [] : messages;
     const textData = chatToExport.map(msg => 
       `[${new Date(msg.timestamp).toLocaleString()}] ${msg.sender}: ${msg.content}`
     ).join('\n\n');
@@ -86,15 +147,13 @@ export function ChatStorage({ className }: ChatStorageProps) {
   // Delete stored chat
   const deleteChat = (chatIndex: number) => {
     const updatedChats = storedChats.filter((_, index) => index !== chatIndex);
-    setStoredChats(updatedChats);
-    localStorage.setItem('groq_inference_chats', JSON.stringify(updatedChats));
+    saveStoredChats(updatedChats);
   };
 
   // Clear all chats
   const clearAllChats = () => {
     if (confirm('Are you sure you want to delete all stored chats?')) {
-      setStoredChats([]);
-      localStorage.removeItem('groq_inference_chats');
+      clearStoredChats();
     }
   };
 
@@ -190,7 +249,7 @@ export function ChatStorage({ className }: ChatStorageProps) {
                     >
                       <div className="flex items-center justify-between mb-2">
                         <div className="text-xs text-muted-foreground">
-                          {getChatTimestamp(chat)}
+                          {getChatTimestamp(chat.messages)}
                         </div>
                         <div className="flex space-x-1">
                           <Button
@@ -210,10 +269,11 @@ export function ChatStorage({ className }: ChatStorageProps) {
                         </div>
                       </div>
                       <div className="text-sm">
-                        {formatChatPreview(chat)}
+                        <strong className="block truncate">{chat.name}</strong>
+                        <span className="block truncate text-muted-foreground">{formatChatPreview(chat.messages)}</span>
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">
-                        {chat.length} messages
+                        {chat.messages.length} messages
                       </div>
                     </div>
                   ))}

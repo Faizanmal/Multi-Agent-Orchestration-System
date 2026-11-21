@@ -33,16 +33,7 @@ export function ChatInterface({ className }: ChatInterfaceProps) {
 
   const handleSendMessage = (content: string) => {
     if (content.trim()) {
-      console.log('📤 ChatInterface: Sending message via WebSocket context');
-      console.log('🔌 Connection status:', connectionStatus, 'isConnected:', isConnected);
-      console.log('🆔 Session ID:', sessionId);
-      if (isConnected && sendChatMessage) {
-        sendChatMessage(content.trim());
-      } else {
-        // Add a system message to show the issue
-        console.warn('❌ WebSocket not connected, adding system message');
-        // In a real implementation, you might want to send via HTTP API as fallback
-      }
+      void sendChatMessage(content.trim());
     }
   };
 

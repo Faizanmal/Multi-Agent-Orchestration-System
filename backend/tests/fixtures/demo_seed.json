@@ -1,0 +1,12 @@
+[
+  {
+    "model": "authentication.workspace",
+    "pk": "11111111-1111-1111-1111-111111111111",
+    "fields": {
+      "name": "Fixture Demo Agency",
+      "slug": "fixture-demo-agency",
+      "subscription_tier": "free",
+      "stripe_customer_id": null
+    }
+  }
+]

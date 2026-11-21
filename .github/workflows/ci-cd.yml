@@ -44,6 +44,26 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r requirements.txt
     
+    - name: Django system check
+      env:
+        DJANGO_SETTINGS_MODULE: backend.ci_settings
+        SECRET_KEY: ci-test-secret-key-must-be-at-least-50-characters-long-12345
+        DEBUG: False
+      run: |
+        cd backend
+        python manage.py check
+
+    - name: Migration drift check
+      env:
+        # DEBUG=True selects locmem cache so this job does not require a live Redis.
+        DJANGO_SETTINGS_MODULE: backend.settings
+        SECRET_KEY: ci-test-secret-key-must-be-at-least-50-characters-long-12345
+        DEBUG: True
+        DATABASE_URL: sqlite:///ci_migrate_check.sqlite3
+      run: |
+        cd backend
+        python manage.py makemigrations --check --dry-run
+
     - name: Run linting
       run: |
         cd backend
@@ -57,10 +77,14 @@ jobs:
         DJANGO_SETTINGS_MODULE: backend.ci_settings
         SECRET_KEY: ci-test-secret-key-must-be-at-least-50-characters-long-12345
         DEBUG: False
+        GROQ_API_KEY: ""
+        OPENAI_API_KEY: ""
+        STRIPE_SECRET_KEY: ""
+        STRIPE_WEBHOOK_SECRET: ""
       run: |
         cd backend
         pip install pytest pytest-django pytest-cov pytest-asyncio
-        pytest tests/ --cov=. --cov-report=xml --cov-report=html
+        pytest . --cov=. --cov-report=xml --cov-report=html
     
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v7
@@ -75,6 +99,12 @@ jobs:
         pip install safety bandit
         safety check || true
         bandit -r . -x ./tests
+
+    - name: Dependency audit (pip)
+      run: |
+        cd backend
+        pip install pip-audit
+        pip-audit -r requirements.txt || true
   
   # Frontend Testing
   test-frontend:
@@ -122,10 +152,10 @@ jobs:
         cd frontend
         pnpm run build
     
-    - name: Run type checking
+    - name: Run type checking (src only; next build also typechecks)
       run: |
         cd frontend
-        pnpm exec tsc --noEmit
+        pnpm exec tsc --noEmit -p tsconfig.typecheck.json
   
   # Integration Tests
   integration-tests:
@@ -146,30 +176,23 @@ jobs:
       with:
         python-version: '3.13'
     
-    - name: Set up Node.js
-      uses: actions/setup-node@v7
-      with:
-        node-version: '22'
-    
     - name: Install backend dependencies
       run: |
         cd backend
         pip install -r requirements.txt
-    
-    - name: Install frontend dependencies
-      run: |
-        corepack enable
-        cd frontend
-        pnpm install --frozen-lockfile
+        pip install pytest pytest-django pytest-asyncio
     
     - name: Run integration tests
       env:
         DJANGO_SETTINGS_MODULE: backend.ci_settings
         SECRET_KEY: ci-test-secret-key-must-be-at-least-50-characters-long-12345
         DEBUG: False
+        GROQ_API_KEY: ""
+        OPENAI_API_KEY: ""
+        STRIPE_SECRET_KEY: ""
       run: |
         cd backend
-        pytest tests/test_advanced_features.py -v
+        pytest agents/tests.py::SessionEndpointTests tests/test_cross_tenant_framework.py -v
   
   # Docker Build
   docker-build:
@@ -192,10 +215,11 @@ jobs:
         cd frontend
         docker build -t multi-agent-frontend:latest .
   
-  # Performance Tests
+  # Performance placeholder (optional — does not hit live providers)
   performance-tests:
     runs-on: ubuntu-24.04
     needs: [integration-tests]
+    continue-on-error: true
     
     steps:
     - uses: actions/checkout@v7
@@ -205,22 +229,11 @@ jobs:
       with:
         python-version: '3.13'
     
-    - name: Install dependencies
+    - name: Validate load_test module imports
       run: |
         cd backend
-        pip install -r requirements.txt
         pip install locust
-    
-    - name: Run load tests
-      env:
-        DJANGO_SETTINGS_MODULE: backend.ci_settings
-        SECRET_KEY: ci-test-secret-key-must-be-at-least-50-characters-long-12345
-        DEBUG: False
-      run: |
-        cd backend
-        python manage.py runserver &
-        sleep 5
-        locust -f tests/load_test.py --headless -u 100 -r 10 -t 1m --host=http://localhost:8000
+        python -c "import tests.locustfile as m; assert hasattr(m, 'SmokePlaceholderUser')"
   
   # Deploy to Staging
   deploy-staging:

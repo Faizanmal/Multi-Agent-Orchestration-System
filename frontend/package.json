@@ -15,7 +15,9 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage"
   },
-  "overrides": {},
+  "overrides": {
+    "postcss-selector-parser": "^6.1.5"
+  },
   "dependencies": {
     "@hookform/resolvers": "^5.4.3",
     "@microsoft/signalr": "^10.0.0",

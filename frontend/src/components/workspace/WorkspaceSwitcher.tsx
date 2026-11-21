@@ -1,64 +1,84 @@
 "use client";
 
-import React, { useState } from 'react';
-import { ChevronDown, Plus, Building2, User } from 'lucide-react';
-import { 
-  DropdownMenu, 
-  DropdownMenuContent, 
-  DropdownMenuItem, 
-  DropdownMenuLabel, 
-  DropdownMenuSeparator, 
-  DropdownMenuTrigger 
-} from '@/components/ui/dropdown-menu';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { Button } from '@/components/ui/button';
+import { Building2, Check, ChevronsUpDown, Loader2 } from "lucide-react";
+import { useWorkspace } from "@/contexts/WorkspaceContext";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
 
-export function WorkspaceSwitcher() {
-  const [activeWorkspace, setActiveWorkspace] = useState('Personal Workspace');
-
-  const workspaces = [
-    { id: '1', name: 'Personal Workspace', type: 'personal' },
-    { id: '2', name: 'Acme Corp', type: 'team' }
-  ];
+export function WorkspaceSwitcher({ className }: { className?: string }) {
+  const {
+    workspaces,
+    activeWorkspace,
+    isLoading,
+    error,
+    selectWorkspace,
+  } = useWorkspace();
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" className="flex items-center gap-2 px-3 py-2 h-10 w-[240px] justify-between border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/50 backdrop-blur-md">
-          <div className="flex items-center gap-2 truncate">
-            <Avatar className="h-6 w-6">
-              <AvatarFallback className="bg-gradient-to-br from-blue-500 to-purple-500 text-white text-xs">
-                {activeWorkspace.charAt(0)}
-              </AvatarFallback>
-            </Avatar>
-            <span className="text-sm font-medium truncate">{activeWorkspace}</span>
-          </div>
-          <ChevronDown className="h-4 w-4 text-slate-500" />
+        <Button
+          type="button"
+          variant="outline"
+          className={cn(
+            "flex h-10 w-full max-w-[240px] items-center justify-between gap-2 px-3",
+            className
+          )}
+          aria-label="Switch workspace"
+          disabled={isLoading || workspaces.length === 0}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            {isLoading ? (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
+            ) : (
+              <Building2 className="h-4 w-4 shrink-0" aria-hidden />
+            )}
+            <span className="truncate text-sm font-medium">
+              {activeWorkspace?.name || (error ? "Workspace unavailable" : "Select workspace")}
+            </span>
+          </span>
+          <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-60" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-[240px]" align="start">
-        <DropdownMenuLabel className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-          Workspaces
+        <DropdownMenuLabel className="text-xs uppercase tracking-wide text-muted-foreground">
+          Authorized workspaces
         </DropdownMenuLabel>
-        {workspaces.map((workspace) => (
-          <DropdownMenuItem 
-            key={workspace.id}
-            onClick={() => setActiveWorkspace(workspace.name)}
-            className={`flex items-center gap-2 cursor-pointer ${activeWorkspace === workspace.name ? 'bg-slate-100 dark:bg-slate-800' : ''}`}
+        <DropdownMenuSeparator />
+        {workspaces.map((ws) => (
+          <DropdownMenuItem
+            key={ws.id}
+            className="cursor-pointer gap-2"
+            onSelect={() => {
+              void selectWorkspace(ws.id);
+            }}
           >
-            {workspace.type === 'team' ? (
-              <Building2 className="h-4 w-4 text-blue-500" />
-            ) : (
-              <User className="h-4 w-4 text-purple-500" />
-            )}
-            <span className="flex-1 truncate">{workspace.name}</span>
+            <Check
+              className={cn(
+                "h-4 w-4",
+                activeWorkspace?.id === ws.id ? "opacity-100" : "opacity-0"
+              )}
+              aria-hidden
+            />
+            <span className="min-w-0 flex-1 truncate">{ws.name}</span>
+            <span className="text-[10px] uppercase text-muted-foreground">
+              {ws.role}
+            </span>
           </DropdownMenuItem>
         ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem className="flex items-center gap-2 cursor-pointer text-blue-600 dark:text-blue-400">
-          <Plus className="h-4 w-4" />
-          <span>Create New Workspace</span>
-        </DropdownMenuItem>
+        {workspaces.length === 0 ? (
+          <div className="px-2 py-3 text-sm text-muted-foreground">
+            No workspace memberships returned by the API.
+          </div>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

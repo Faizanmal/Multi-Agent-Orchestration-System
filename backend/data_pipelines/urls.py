@@ -5,6 +5,11 @@ from . import views
 app_name = "data_pipelines"
 
 urlpatterns = [
+    path(
+        "executions/",
+        views.recent_pipeline_executions_view,
+        name="recent_executions",
+    ),
     path("pipelines/", views.DataPipelineListCreateView.as_view(), name="pipelines"),
     path(
         "pipelines/<uuid:pk>/",

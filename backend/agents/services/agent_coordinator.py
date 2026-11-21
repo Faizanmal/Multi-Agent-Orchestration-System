@@ -6,10 +6,19 @@ from typing import Any
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.db import transaction
 
 from api_integrations.registry import IntegrationToolRegistry
 
-from ..models import Agent, AgentStatus, Message, Session, Task, TaskStatus
+from ..models import (
+    Agent,
+    AgentStatus,
+    Message,
+    Session,
+    Task,
+    TaskPriority,
+    TaskStatus,
+)
 from .agent_selector import SmartAgentSelector
 from .audio_service import AudioService
 from .groq_service import GroqService
@@ -499,11 +508,13 @@ class AgentCoordinator:
 
         agent = task.assigned_agent
 
-        # Update task status
-        task.status = TaskStatus.IN_PROGRESS
-        task.started_at = datetime.now(UTC)
-        task.save()
+        # Preserve the timestamp set by the queue endpoint when one is present.
+        if task.status != TaskStatus.IN_PROGRESS:
+            task.status = TaskStatus.IN_PROGRESS
+            task.started_at = datetime.now(UTC)
+            task.save(update_fields=["status", "started_at"])
 
+        execution_status = TaskStatus.COMPLETED
         try:
             # Execute based on agent type
             if agent.type == "orchestrator":
@@ -519,19 +530,32 @@ class AgentCoordinator:
             else:
                 result = self._execute_generic_task(task)
 
-            # Update task with results
-            task.output_data = result
-            task.status = TaskStatus.COMPLETED
-            task.completed_at = datetime.now(UTC)
-
         except Exception as e:  # noqa: BLE001
             logger.error(f"Task execution failed: {e!s}")
-            task.error_message = str(e)
-            task.status = TaskStatus.FAILED
-            task.completed_at = datetime.now(UTC)
+            execution_status = TaskStatus.FAILED
             result = {"error": str(e)}
 
-        task.save()
+        with transaction.atomic():
+            task = Task.objects.select_for_update().get(pk=task.pk)
+            # Cancellation may arrive while the agent is processing.
+            if task.status == TaskStatus.CANCELLED:
+                return result
+            completed_at = datetime.now(UTC)
+            task.output_data = result
+            task.status = execution_status
+            task.completed_at = completed_at
+            task.actual_duration = max(
+                0,
+                int((completed_at - (task.started_at or completed_at)).total_seconds()),
+            )
+            task.save(
+                update_fields=[
+                    "output_data",
+                    "status",
+                    "completed_at",
+                    "actual_duration",
+                ]
+            )
 
         # ── Auto-trigger Reinforcement Learning update ──────────────────────
         self._trigger_rl_update(task, result)
@@ -598,6 +622,7 @@ class AgentCoordinator:
                             task_description=message.content[:200],
                             requirements={"message_type": message.message_type},
                             exclude_agents=[],
+                            owner_id=str(self.session.user_id),
                         )
                         # Prefer selector's pick if it's in our candidate list,
                         # otherwise fall back to first candidate
@@ -648,6 +673,7 @@ class AgentCoordinator:
             assigned_agent=agent,
             created_by=self.session.user,
             title=f"Process {message.message_type} message",
+            task_type=f"{agent.type}_message_processing",
             description=f"Process message: {message.content[:100]}...",
             input_data={
                 "message_id": str(message.id),
@@ -1258,7 +1284,7 @@ class AgentCoordinator:
 
         return {"response": response, "agent_type": task.assigned_agent.type}
 
-    def _calculate_task_priority(self, agent: Agent, message: Message) -> int:
+    def _calculate_task_priority(self, agent: Agent, message: Message) -> str:
         """Calculate task priority based on agent type and message"""
         base_priority = {
             "orchestrator": 10,
@@ -1276,7 +1302,13 @@ class AgentCoordinator:
         elif message.message_type == "audio" and agent.type == "vision":
             priority += 1
 
-        return priority
+        if priority >= 9:
+            return TaskPriority.URGENT
+        if priority >= 8:
+            return TaskPriority.HIGH
+        if priority >= 6:
+            return TaskPriority.NORMAL
+        return TaskPriority.LOW
 
     def _notify_task_completion(self, task: Task, result: dict[str, Any]):
         """Notify about task completion via WebSocket"""

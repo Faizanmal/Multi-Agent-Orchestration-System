@@ -38,6 +38,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
@@ -64,6 +65,16 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
 
 type EndpointUI = { type: string; name: string; id?: string };
@@ -80,7 +91,9 @@ type PipelineUI = {
   nextRun: string;
   recordsProcessed: number;
   avgDuration: string;
-  successRate: number;
+  successRate: number | null;
+  pipelineConfig: Record<string, unknown>;
+  steps: unknown[];
   error?: string;
 };
 
@@ -91,6 +104,10 @@ type RunUI = {
   records: number;
   duration: string;
   timestamp: string;
+  startedAt: number;
+  error?: string;
+  errorStep?: string;
+  outputData?: unknown;
 };
 
 type DataSourceUI = {
@@ -99,6 +116,7 @@ type DataSourceUI = {
   source_type: string;
   status: string;
   description: string;
+  database_type?: string;
 };
 
 const sourceTypes: Record<string, { icon: LucideIcon; color: string; bg: string }> = {
@@ -114,6 +132,33 @@ const sourceTypes: Record<string, { icon: LucideIcon; color: string; bg: string 
   ftp: { icon: Server, color: 'text-muted-foreground', bg: 'bg-muted' },
   email: { icon: Cloud, color: 'text-blue-500', bg: 'bg-blue-500/10' },
 };
+
+const sourceTypeOptions = [
+  ['api', 'API'],
+  ['database', 'Database'],
+  ['file', 'File system'],
+  ['cloud_storage', 'Cloud storage'],
+  ['stream', 'Data stream'],
+  ['webhook', 'Webhook'],
+  ['ftp', 'FTP / SFTP'],
+  ['email', 'Email'],
+] as const;
+
+function connectionConfigExample(type: string, databaseType: string): string {
+  if (type === 'database' && databaseType === 'sqlite') return '{\n  "path": "./data.sqlite3"\n}';
+  if (type === 'database' && databaseType === 'mongodb') return '{\n  "uri": "mongodb://localhost:27017",\n  "database": "my_database"\n}';
+  if (type === 'database' && databaseType === 'redis') return '{\n  "host": "localhost",\n  "port": 6379,\n  "db": 0\n}';
+  if (type === 'database') {
+    const port = databaseType === 'mysql' ? 3306 : 5432;
+    return `{\n  "host": "localhost",\n  "port": ${port},\n  "database": "my_database",\n  "user": "your_user",\n  "password": ""\n}`;
+  }
+  if (type === 'api') return '{\n  "url": "https://example.com/data",\n  "method": "GET",\n  "headers": {}\n}';
+  if (type === 'file') return '{\n  "path": "./data.json"\n}';
+  if (type === 'webhook' || type === 'stream') return '{\n  "url": "https://example.com/events"\n}';
+  if (type === 'cloud_storage') return '{\n  "bucket": "your-bucket"\n}';
+  if (type === 'ftp') return '{\n  "host": "ftp.example.com",\n  "port": 21,\n  "user": "your_user",\n  "password": ""\n}';
+  return '{\n  "host": "mail.example.com"\n}';
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -143,7 +188,8 @@ function extractList<T>(data: unknown, keys: string[]): T[] {
 
 function mapUiStatus(raw: string): string {
   const s = raw.toLowerCase();
-  if (['running', 'active', 'in_progress'].includes(s)) return 'running';
+  if (['running', 'in_progress'].includes(s)) return 'running';
+  if (s === 'active') return 'active';
   if (['completed', 'success', 'succeeded'].includes(s)) return 'completed';
   if (['failed', 'error'].includes(s)) return 'failed';
   if (['idle', 'paused', 'draft', 'pending', 'archived'].includes(s)) return 'idle';
@@ -201,12 +247,9 @@ function resolveEndpoint(
 function mapPipeline(raw: Record<string, unknown>, sourcesById: Map<string, DataSourceUI>): PipelineUI {
   const total = num(raw.total_executions);
   const success = num(raw.successful_executions);
-  const successRate =
-    typeof raw.success_rate === 'number'
-      ? raw.success_rate
-      : total > 0
-        ? (success / total) * 100
-        : 100;
+  const successRate = total > 0
+    ? (typeof raw.success_rate === 'number' ? raw.success_rate : (success / total) * 100)
+    : null;
   const scheduleConfig = asRecord(raw.schedule_config);
   const schedule =
     str(raw.schedule) ||
@@ -223,9 +266,11 @@ function mapPipeline(raw: Record<string, unknown>, sourcesById: Map<string, Data
     schedule,
     lastRun: formatRelative(raw.last_run_at || raw.last_run),
     nextRun: formatRelative(raw.next_run_at || raw.next_run),
-    recordsProcessed: num(raw.records_processed || raw.total_records || asRecord(raw.pipeline_config).records),
+    recordsProcessed: num(raw.records_processed || raw.total_records),
     avgDuration: formatDuration(raw.average_duration || raw.avg_duration),
-    successRate: Math.round(successRate * 10) / 10,
+    successRate: successRate === null ? null : Math.round(successRate * 10) / 10,
+    pipelineConfig: asRecord(raw.pipeline_config),
+    steps: Array.isArray(raw.steps) ? raw.steps : [],
     error: str(raw.error || raw.error_message) || undefined,
   };
 }
@@ -237,6 +282,7 @@ function mapDataSource(raw: Record<string, unknown>): DataSourceUI {
     source_type: str(raw.source_type || raw.type, 'api').toLowerCase(),
     status: str(raw.status, 'inactive'),
     description: str(raw.description),
+    database_type: str(raw.database_type) || undefined,
   };
 }
 
@@ -244,7 +290,19 @@ export default function PipelinesPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [showSourceDialog, setShowSourceDialog] = useState(false);
+  const [editingSource, setEditingSource] = useState<DataSourceUI | null>(null);
+  const [isCreatingSource, setIsCreatingSource] = useState(false);
+  const [sourceTestId, setSourceTestId] = useState<string | null>(null);
+  const [sourceName, setSourceName] = useState('');
+  const [sourceDescription, setSourceDescription] = useState('');
+  const [sourceType, setSourceType] = useState('api');
+  const [databaseType, setDatabaseType] = useState('postgresql');
+  const [sourceConfigJson, setSourceConfigJson] = useState(connectionConfigExample('api', 'postgresql'));
+  const [editingPipelineId, setEditingPipelineId] = useState<string | null>(null);
   const [selectedPipeline, setSelectedPipeline] = useState<PipelineUI | null>(null);
+  const [pipelineToDelete, setPipelineToDelete] = useState<PipelineUI | null>(null);
+  const [selectedRun, setSelectedRun] = useState<RunUI | null>(null);
   const [pipelines, setPipelines] = useState<PipelineUI[]>([]);
   const [dataSources, setDataSources] = useState<DataSourceUI[]>([]);
   const [runHistory, setRunHistory] = useState<RunUI[]>([]);
@@ -258,12 +316,50 @@ export default function PipelinesPage() {
   const [newDestId, setNewDestId] = useState('');
   const [newSchedule, setNewSchedule] = useState('manual');
 
+  const startNewPipeline = () => {
+    setEditingPipelineId(null);
+    setNewName('');
+    setNewDescription('');
+    setNewSourceId('');
+    setNewDestId('');
+    setNewSchedule('manual');
+    setShowCreateDialog(true);
+  };
+
+  const startNewSource = () => {
+    setEditingSource(null);
+    setSourceName('');
+    setSourceDescription('');
+    setSourceType('api');
+    setDatabaseType('postgresql');
+    setSourceConfigJson(connectionConfigExample('api', 'postgresql'));
+    setShowSourceDialog(true);
+  };
+
+  const startEditSource = (source: DataSourceUI) => {
+    setEditingSource(source);
+    setSourceName(source.name);
+    setSourceDescription(source.description);
+    setSourceType(source.source_type);
+    setDatabaseType(source.database_type || 'postgresql');
+    // Stored connection_config is write-only and can contain secrets. Require a full replacement.
+    setSourceConfigJson('');
+    setShowSourceDialog(true);
+  };
+
   const load = useCallback(async () => {
     setIsLoading(true);
     try {
       const [pipelinesRes, sourcesRes] = await Promise.all([
         apiClient.getDataPipelines(),
-        apiClient.getDataSources().catch(() => ({ sources: [] })),
+        apiClient.getDataSources().catch((error) => {
+          toast({
+            title: 'Could not load data sources',
+            description: axiosErrorDetail(error) || errorMessage(error),
+            variant: 'destructive',
+          });
+          return { sources: [] };
+        }),
       ]);
 
       const sourceRows = extractList<Record<string, unknown>>(sourcesRes, ['sources', 'results']);
@@ -275,42 +371,23 @@ export default function PipelinesPage() {
       const mappedPipelines = pipelineRows.map((row) => mapPipeline(row, sourcesById));
       setPipelines(mappedPipelines);
 
-      const runs: RunUI[] = [];
-      await Promise.all(
-        mappedPipelines.slice(0, 8).map(async (p) => {
-          try {
-            const status = await apiClient.getPipelineStatus(p.id);
-            runs.push({
-              id: `${p.id}-status`,
-              pipeline: p.name,
-              status: mapUiStatus(str(status.status, p.status)) === 'completed'
-                ? 'success'
-                : mapUiStatus(str(status.status, p.status)) === 'failed'
-                  ? 'failed'
-                  : mapUiStatus(str(status.status, p.status)) === 'running'
-                    ? 'running'
-                    : 'success',
-              records: p.recordsProcessed,
-              duration: p.avgDuration,
-              timestamp: str(asRecord(status).updated_at) || new Date().toLocaleTimeString(),
-            });
-          } catch {
-            /* skip status for this pipeline */
-          }
-        })
-      );
-      setRunHistory(
-        runs.length > 0
-          ? runs
-          : mappedPipelines.slice(0, 5).map((p) => ({
-              id: p.id,
-              pipeline: p.name,
-              status: p.status === 'failed' ? 'failed' : p.status === 'running' ? 'running' : 'success',
-              records: p.recordsProcessed,
-              duration: p.avgDuration,
-              timestamp: p.lastRun,
-            }))
-      );
+      const executions = await apiClient.getRecentPipelineExecutions();
+      const pipelineNames = new Map(mappedPipelines.map((pipeline) => [pipeline.id, pipeline.name]));
+      const runs: RunUI[] = executions.map((execution) => ({
+        id: str(execution.id),
+        pipeline: pipelineNames.get(str(execution.pipeline)) || 'Pipeline',
+        status: mapUiStatus(str(execution.status)) === 'completed'
+          ? 'success'
+          : mapUiStatus(str(execution.status)),
+        records: num(execution.records_processed, 0),
+        duration: formatDuration(execution.duration),
+        timestamp: execution.started_at ? new Date(String(execution.started_at)).toLocaleString() : '—',
+        startedAt: execution.started_at ? Date.parse(String(execution.started_at)) || 0 : 0,
+        error: str(execution.error_message) || undefined,
+        errorStep: str(execution.error_step) || undefined,
+        outputData: execution.output_data,
+      }));
+      setRunHistory(runs.sort((left, right) => right.startedAt - left.startedAt));
     } catch (e: unknown) {
       toast({
         title: 'Failed to load pipelines',
@@ -338,11 +415,13 @@ export default function PipelinesPage() {
     });
   }, [pipelines, searchQuery, statusFilter]);
 
-  const totalRecords = pipelines.reduce((sum, p) => sum + p.recordsProcessed, 0);
-  const avgSuccess =
-    pipelines.length === 0
-      ? 0
-      : pipelines.reduce((sum, p) => sum + p.successRate, 0) / pipelines.length;
+  const totalRecords = runHistory.reduce((sum, run) => sum + run.records, 0);
+  const measuredSuccessRates = pipelines.flatMap((pipeline) =>
+    pipeline.successRate === null ? [] : [pipeline.successRate]
+  );
+  const avgSuccess = measuredSuccessRates.length > 0
+    ? `${(measuredSuccessRates.reduce((sum, value) => sum + value, 0) / measuredSuccessRates.length).toFixed(1)}%`
+    : '—';
 
   const stats = [
     { label: 'Total Pipelines', value: pipelines.length, icon: GitBranch, color: 'text-primary' },
@@ -353,7 +432,7 @@ export default function PipelinesPage() {
       color: 'text-green-500',
     },
     {
-      label: 'Records Today',
+      label: 'Recent Records',
       value: totalRecords >= 1_000_000
         ? `${(totalRecords / 1_000_000).toFixed(1)}M`
         : totalRecords.toLocaleString(),
@@ -362,7 +441,7 @@ export default function PipelinesPage() {
     },
     {
       label: 'Avg Success Rate',
-      value: `${avgSuccess.toFixed(1)}%`,
+      value: avgSuccess,
       icon: TrendingUp,
       color: 'text-purple-500',
     },
@@ -372,6 +451,8 @@ export default function PipelinesPage() {
     switch (status) {
       case 'running':
         return <Badge className="bg-green-500/10 text-green-500 border-green-500/20">Running</Badge>;
+      case 'active':
+        return <Badge className="bg-blue-500/10 text-blue-500 border-blue-500/20">Enabled</Badge>;
       case 'completed':
         return <Badge className="bg-blue-500/10 text-blue-500 border-blue-500/20">Completed</Badge>;
       case 'failed':
@@ -397,24 +478,33 @@ export default function PipelinesPage() {
     }
     setIsCreating(true);
     try {
-      await apiClient.createDataPipeline({
+      const pipelineData = {
         name: newName.trim(),
         description: newDescription.trim(),
         source: newSourceId,
         destination: newDestId,
         trigger_type: newSchedule === 'realtime' ? 'stream' : newSchedule === 'manual' ? 'manual' : 'scheduled',
         schedule_config: { frequency: newSchedule },
-        status: 'draft',
-        pipeline_config: {},
-        steps: [],
-      });
+      };
+      const wasEditing = Boolean(editingPipelineId);
+      if (editingPipelineId) {
+        await apiClient.updateDataPipeline(editingPipelineId, pipelineData);
+      } else {
+        await apiClient.createDataPipeline({
+          ...pipelineData,
+          status: 'draft',
+          pipeline_config: {},
+          steps: [],
+        });
+      }
+      setEditingPipelineId(null);
       setShowCreateDialog(false);
       setNewName('');
       setNewDescription('');
       setNewSourceId('');
       setNewDestId('');
       await load();
-      toast({ title: 'Pipeline created' });
+      toast({ title: wasEditing ? 'Pipeline updated' : 'Pipeline created' });
     } catch (e: unknown) {
       toast({
         title: 'Failed to create pipeline',
@@ -426,45 +516,12 @@ export default function PipelinesPage() {
     }
   };
 
-  const handleExecute = async (id: string) => {
-    setActionId(id);
-    try {
-      await apiClient.executePipeline(id);
-      await load();
-      toast({ title: 'Pipeline started' });
-    } catch (e: unknown) {
-      toast({
-        title: 'Failed to run pipeline',
-        description: axiosErrorDetail(e) || errorMessage(e),
-        variant: 'destructive',
-      });
-    } finally {
-      setActionId(null);
-    }
-  };
-
-  const handleStop = async (id: string) => {
-    setActionId(id);
-    try {
-      await apiClient.stopPipeline(id);
-      await load();
-      toast({ title: 'Pipeline stopped' });
-    } catch (e: unknown) {
-      toast({
-        title: 'Failed to stop pipeline',
-        description: axiosErrorDetail(e) || errorMessage(e),
-        variant: 'destructive',
-      });
-    } finally {
-      setActionId(null);
-    }
-  };
-
   const handleDelete = async (id: string) => {
     setActionId(id);
     try {
       await apiClient.deleteDataPipeline(id);
       setSelectedPipeline(null);
+      setPipelineToDelete(null);
       await load();
       toast({ title: 'Pipeline deleted' });
     } catch (e: unknown) {
@@ -475,6 +532,72 @@ export default function PipelinesPage() {
       });
     } finally {
       setActionId(null);
+    }
+  };
+
+  const handleCreateSource = async () => {
+    if (!sourceName.trim()) {
+      toast({ title: 'Enter a data source name', variant: 'destructive' });
+      return;
+    }
+
+    if (editingSource && !sourceConfigJson.trim()) {
+      toast({ title: 'Enter replacement connection details', description: 'For security, saved credentials are never shown. Enter the complete new connection configuration.', variant: 'destructive' });
+      return;
+    }
+
+    let connectionConfig: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(sourceConfigJson || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Connection details must be a JSON object.');
+      }
+      connectionConfig = parsed as Record<string, unknown>;
+    } catch (error) {
+      toast({ title: 'Check the connection details', description: errorMessage(error), variant: 'destructive' });
+      return;
+    }
+
+    setIsCreatingSource(true);
+    const wasEditing = Boolean(editingSource);
+    try {
+      const sourceData = {
+        name: sourceName.trim(),
+        description: sourceDescription.trim(),
+        source_type: sourceType,
+        database_type: sourceType === 'database' ? databaseType : '',
+        connection_config: connectionConfig,
+      };
+      if (editingSource) {
+        await apiClient.updateDataSource(editingSource.id, sourceData);
+      } else {
+        await apiClient.createDataSource(sourceData);
+      }
+      setShowSourceDialog(false);
+      setEditingSource(null);
+      await load();
+      toast({ title: wasEditing ? 'Data source updated' : 'Data source created', description: 'Test the connection before using it in a pipeline.' });
+    } catch (error) {
+      toast({ title: wasEditing ? 'Could not update data source' : 'Could not create data source', description: axiosErrorDetail(error) || errorMessage(error), variant: 'destructive' });
+    } finally {
+      setIsCreatingSource(false);
+    }
+  };
+
+  const testSource = async (source: DataSourceUI) => {
+    setSourceTestId(source.id);
+    try {
+      const result = await apiClient.testDataSource(source.id);
+      await load();
+      toast({
+        title: 'Connection successful',
+        description: `${source.name} responded in ${result.connection_time} ms.`,
+      });
+    } catch (error) {
+      await load();
+      toast({ title: `Connection failed: ${source.name}`, description: axiosErrorDetail(error) || errorMessage(error), variant: 'destructive' });
+    } finally {
+      setSourceTestId(null);
     }
   };
 
@@ -499,11 +622,19 @@ export default function PipelinesPage() {
             <Button variant="outline" size="icon" onClick={load} disabled={isLoading}>
               <RefreshCw className={cn('h-4 w-4', isLoading && 'animate-spin')} />
             </Button>
-            <Button onClick={() => setShowCreateDialog(true)} className="gap-2">
+            <Button variant="outline" onClick={startNewSource} className="gap-2">
+              <Database className="h-4 w-4" />
+              Add Source
+            </Button>
+            <Button onClick={startNewPipeline} className="gap-2">
               <Plus className="h-4 w-4" />
               Create Pipeline
             </Button>
           </div>
+        </div>
+
+        <div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-muted-foreground">
+          Pipeline execution and scheduling are not available yet. You can configure sources and pipelines; runs will be enabled when an execution worker is added.
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -556,6 +687,7 @@ export default function PipelinesPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Status</SelectItem>
+                  <SelectItem value="active">Enabled</SelectItem>
                   <SelectItem value="running">Running</SelectItem>
                   <SelectItem value="completed">Completed</SelectItem>
                   <SelectItem value="failed">Failed</SelectItem>
@@ -577,7 +709,7 @@ export default function PipelinesPage() {
                   <p className="text-sm text-muted-foreground mb-4">
                     Create a pipeline to sync data between sources
                   </p>
-                  <Button onClick={() => setShowCreateDialog(true)} className="gap-2">
+                  <Button onClick={startNewPipeline} className="gap-2">
                     <Plus className="h-4 w-4" />
                     Create Pipeline
                   </Button>
@@ -610,6 +742,7 @@ export default function PipelinesPage() {
                               className={cn(
                                 'flex h-12 w-12 items-center justify-center rounded-xl shrink-0',
                                 pipeline.status === 'running' && 'bg-green-500/10',
+                                pipeline.status === 'active' && 'bg-blue-500/10',
                                 pipeline.status === 'completed' && 'bg-blue-500/10',
                                 pipeline.status === 'failed' && 'bg-red-500/10',
                                 pipeline.status === 'idle' && 'bg-muted'
@@ -619,6 +752,7 @@ export default function PipelinesPage() {
                                 className={cn(
                                   'h-6 w-6',
                                   pipeline.status === 'running' && 'text-green-500',
+                                  pipeline.status === 'active' && 'text-blue-500',
                                   pipeline.status === 'completed' && 'text-blue-500',
                                   pipeline.status === 'failed' && 'text-red-500',
                                   pipeline.status === 'idle' && 'text-muted-foreground'
@@ -671,10 +805,12 @@ export default function PipelinesPage() {
                                 <span className="text-muted-foreground">Success:</span>
                                 <span
                                   className={cn(
-                                    pipeline.successRate >= 98 ? 'text-green-500' : 'text-yellow-500'
+                                    pipeline.successRate === null
+                                      ? 'text-muted-foreground'
+                                      : pipeline.successRate >= 98 ? 'text-green-500' : 'text-yellow-500'
                                   )}
                                 >
-                                  {pipeline.successRate}%
+                                  {pipeline.successRate === null ? '—' : `${pipeline.successRate}%`}
                                 </span>
                               </div>
                             </div>
@@ -684,7 +820,9 @@ export default function PipelinesPage() {
                                 <Button
                                   variant="outline"
                                   size="icon"
-                                  onClick={() => handleStop(pipeline.id)}
+                                  disabled
+                                  title="Pipeline execution is not available yet"
+                                  aria-label="Stop pipeline (execution unavailable)"
                                 >
                                   <Pause className="h-4 w-4" />
                                 </Button>
@@ -692,7 +830,9 @@ export default function PipelinesPage() {
                                 <Button
                                   variant="outline"
                                   size="icon"
-                                  onClick={() => handleExecute(pipeline.id)}
+                                  disabled
+                                  title="Pipeline execution is not available yet"
+                                  aria-label="Run pipeline (execution unavailable)"
                                 >
                                   <Play className="h-4 w-4" />
                                 </Button>
@@ -708,26 +848,55 @@ export default function PipelinesPage() {
                                     <Eye className="h-4 w-4 mr-2" />
                                     View Details
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem onClick={() => handleExecute(pipeline.id)}>
+                                  <DropdownMenuItem disabled>
                                     <Play className="h-4 w-4 mr-2" />
-                                    Run Now
+                                    Run Now (unavailable)
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => {
+                                    setEditingPipelineId(pipeline.id);
+                                    setNewName(pipeline.name);
+                                    setNewDescription(pipeline.description);
+                                    setNewSourceId(pipeline.source.id || '');
+                                    setNewDestId(pipeline.destination.id || '');
+                                    setNewSchedule(pipeline.schedule || 'manual');
+                                    setShowCreateDialog(true);
+                                  }}>
                                     <Edit className="h-4 w-4 mr-2" />
                                     Edit Pipeline
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem>
+                                  <DropdownMenuItem onClick={async () => {
+                                    setActionId(pipeline.id);
+                                    try {
+                                      await apiClient.createDataPipeline({
+                                        name: `${pipeline.name} (copy)`,
+                                        description: pipeline.description,
+                                        source: pipeline.source.id,
+                                        destination: pipeline.destination.id,
+                                        trigger_type: pipeline.schedule === 'realtime' ? 'stream' : pipeline.schedule === 'manual' ? 'manual' : 'scheduled',
+                                        schedule_config: { frequency: pipeline.schedule },
+                                        status: 'draft',
+                                        pipeline_config: pipeline.pipelineConfig,
+                                        steps: pipeline.steps,
+                                      });
+                                      await load();
+                                      toast({ title: 'Pipeline duplicated' });
+                                    } catch (e: unknown) {
+                                      toast({ title: 'Could not duplicate pipeline', description: axiosErrorDetail(e) || errorMessage(e), variant: 'destructive' });
+                                    } finally {
+                                      setActionId(null);
+                                    }
+                                  }}>
                                     <Copy className="h-4 w-4 mr-2" />
                                     Duplicate
                                   </DropdownMenuItem>
-                                  <DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => setSelectedPipeline(pipeline)}>
                                     <Calendar className="h-4 w-4 mr-2" />
-                                    View Schedule
+                                    View Schedule & Details
                                   </DropdownMenuItem>
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem
                                     className="text-destructive"
-                                    onClick={() => handleDelete(pipeline.id)}
+                                    onClick={() => setPipelineToDelete(pipeline)}
                                   >
                                     <Trash2 className="h-4 w-4 mr-2" />
                                     Delete
@@ -761,7 +930,7 @@ export default function PipelinesPage() {
                   <div className="flex flex-col items-center justify-center py-12 text-center">
                     <Activity className="h-12 w-12 text-muted-foreground mb-4" />
                     <h3 className="font-semibold">No runs yet</h3>
-                    <p className="text-sm text-muted-foreground">Execute a pipeline to see history</p>
+                    <p className="text-sm text-muted-foreground">No execution records have been stored yet. Pipeline execution will be available when an execution engine is configured.</p>
                   </div>
                 ) : (
                   <div className="space-y-4">
@@ -786,7 +955,7 @@ export default function PipelinesPage() {
                           </p>
                         </div>
                         <div className="text-sm text-muted-foreground">{run.timestamp}</div>
-                        <Button variant="ghost" size="sm">
+                        <Button variant="ghost" size="sm" aria-label={`View details for ${run.pipeline}`} onClick={() => setSelectedRun(run)}>
                           <Eye className="h-4 w-4" />
                         </Button>
                       </motion.div>
@@ -809,8 +978,9 @@ export default function PipelinesPage() {
                   <Database className="h-12 w-12 text-muted-foreground mb-4" />
                   <h3 className="font-semibold">No data sources</h3>
                   <p className="text-sm text-muted-foreground">
-                    Add data sources to connect pipelines
+                    Add an API, database, file, or service, then test its connection before using it in a pipeline.
                   </p>
+                  <Button onClick={startNewSource} className="mt-4 gap-2"><Plus className="h-4 w-4" />Add data source</Button>
                 </CardContent>
               </Card>
             ) : (
@@ -830,6 +1000,19 @@ export default function PipelinesPage() {
                             {source.source_type} • {source.status}
                           </p>
                         </div>
+                        <Button
+                          className="ml-auto shrink-0"
+                          variant="outline"
+                          size="sm"
+                          disabled={sourceTestId !== null}
+                          onClick={() => void testSource(source)}
+                        >
+                          {sourceTestId === source.id ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : null}
+                          {sourceTestId === source.id ? 'Testing…' : 'Test connection'}
+                        </Button>
+                        <Button variant="ghost" size="icon" aria-label={`Edit ${source.name}`} onClick={() => startEditSource(source)}>
+                          <Edit className="h-4 w-4" />
+                        </Button>
                       </CardContent>
                     </Card>
                   );
@@ -839,12 +1022,114 @@ export default function PipelinesPage() {
           </TabsContent>
         </Tabs>
 
-        <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
+        <Dialog open={showSourceDialog} onOpenChange={(open) => {
+          setShowSourceDialog(open);
+          if (!open && !isCreatingSource) setEditingSource(null);
+        }}>
           <DialogContent className="max-w-xl">
             <DialogHeader>
-              <DialogTitle>Create Data Pipeline</DialogTitle>
+              <DialogTitle>{editingSource ? 'Edit data source' : 'Add a data source'}</DialogTitle>
               <DialogDescription>
-                Configure a new data pipeline to sync your data
+                {editingSource ? 'Update the connection details, then test them before using this source.' : 'Configure the connection, save it, then test it before selecting it in a pipeline.'}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="source-name">Name</Label>
+                <Input id="source-name" value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder="Production API" />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="source-description">Description</Label>
+                <Input id="source-description" value={sourceDescription} onChange={(event) => setSourceDescription(event.target.value)} placeholder="What data does this connection provide?" />
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label>Source type</Label>
+                  <Select value={sourceType} onValueChange={(value) => {
+                    setSourceType(value);
+                    setSourceConfigJson(connectionConfigExample(value, databaseType));
+                  }}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {sourceTypeOptions.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {sourceType === 'database' && (
+                  <div className="space-y-2">
+                    <Label>Database type</Label>
+                    <Select value={databaseType} onValueChange={(value) => {
+                      setDatabaseType(value);
+                      setSourceConfigJson(connectionConfigExample(sourceType, value));
+                    }}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {['postgresql', 'mysql', 'mongodb', 'redis', 'sqlite'].map((value) => (
+                          <SelectItem key={value} value={value}>{value.toUpperCase()}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="source-connection-config">Connection details (JSON)</Label>
+                <Textarea
+                  id="source-connection-config"
+                  value={sourceConfigJson}
+                  onChange={(event) => setSourceConfigJson(event.target.value)}
+                  className="min-h-40 font-mono text-sm"
+                  spellCheck={false}
+                />
+                <p className="text-xs text-muted-foreground">{editingSource ? 'Saved credentials are hidden. Enter the complete replacement configuration; it is sent only when you save.' : 'Use the example fields as a guide. Credentials are sent to the server only when you save the source.'}</p>
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowSourceDialog(false)} disabled={isCreatingSource}>Cancel</Button>
+              <Button onClick={() => void handleCreateSource()} disabled={isCreatingSource}>
+                {isCreatingSource ? 'Saving…' : editingSource ? 'Update data source' : 'Save data source'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={!!selectedRun} onOpenChange={() => setSelectedRun(null)}>
+          <DialogContent className="max-w-2xl">
+            {selectedRun && (
+              <>
+                <DialogHeader>
+                  <DialogTitle>{selectedRun.pipeline} · Run details</DialogTitle>
+                  <DialogDescription>{selectedRun.timestamp}</DialogDescription>
+                </DialogHeader>
+                <div className="grid grid-cols-3 gap-3 text-sm">
+                  <div className="rounded-lg border p-3"><p className="text-muted-foreground">Status</p><p className="mt-1 font-medium capitalize">{selectedRun.status}</p></div>
+                  <div className="rounded-lg border p-3"><p className="text-muted-foreground">Records</p><p className="mt-1 font-medium">{selectedRun.records.toLocaleString()}</p></div>
+                  <div className="rounded-lg border p-3"><p className="text-muted-foreground">Duration</p><p className="mt-1 font-medium">{selectedRun.duration}</p></div>
+                </div>
+                {(selectedRun.error || selectedRun.errorStep) && (
+                  <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
+                    <p className="font-medium text-destructive">{selectedRun.errorStep || 'Run error'}</p>
+                    {selectedRun.error && <p className="mt-1 text-muted-foreground">{selectedRun.error}</p>}
+                  </div>
+                )}
+                <div className="space-y-2">
+                  <Label>Output data</Label>
+                  <pre className="max-h-72 overflow-auto rounded-lg bg-muted p-3 text-xs">{JSON.stringify(selectedRun.outputData ?? {}, null, 2)}</pre>
+                </div>
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={showCreateDialog} onOpenChange={(open) => {
+          setShowCreateDialog(open);
+          if (!open) setEditingPipelineId(null);
+        }}>
+          <DialogContent className="max-w-xl">
+            <DialogHeader>
+              <DialogTitle>{editingPipelineId ? 'Edit Data Pipeline' : 'Create Data Pipeline'}</DialogTitle>
+              <DialogDescription>
+                {editingPipelineId ? 'Update the pipeline name, sources, and schedule.' : 'Configure a data pipeline to sync your data.'}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
@@ -899,9 +1184,13 @@ export default function PipelinesPage() {
                 </div>
               </div>
               {dataSources.length === 0 && (
-                <p className="text-sm text-muted-foreground">
-                  Create data sources first before wiring a pipeline.
-                </p>
+                <div className="flex items-center justify-between rounded-lg border border-dashed p-3">
+                  <p className="text-sm text-muted-foreground">Add a source before wiring this pipeline.</p>
+                  <Button variant="outline" size="sm" onClick={() => {
+                    setShowCreateDialog(false);
+                    startNewSource();
+                  }}>Add source</Button>
+                </div>
               )}
               <div className="space-y-2">
                 <Label>Schedule</Label>
@@ -911,26 +1200,56 @@ export default function PipelinesPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="manual">Manual</SelectItem>
-                    <SelectItem value="realtime">Real-time</SelectItem>
-                    <SelectItem value="5min">Every 5 minutes</SelectItem>
-                    <SelectItem value="15min">Every 15 minutes</SelectItem>
-                    <SelectItem value="hourly">Hourly</SelectItem>
-                    <SelectItem value="daily">Daily</SelectItem>
+                    <SelectItem value="realtime" disabled>Real-time (unavailable)</SelectItem>
+                    <SelectItem value="5min" disabled>Every 5 minutes (unavailable)</SelectItem>
+                    <SelectItem value="15min" disabled>Every 15 minutes (unavailable)</SelectItem>
+                    <SelectItem value="hourly" disabled>Hourly (unavailable)</SelectItem>
+                    <SelectItem value="daily" disabled>Daily (unavailable)</SelectItem>
                   </SelectContent>
                 </Select>
+                <p className="text-xs text-muted-foreground">Automatic scheduling is unavailable until a pipeline worker is configured.</p>
               </div>
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setShowCreateDialog(false)}>
+              <Button variant="outline" onClick={() => {
+                setShowCreateDialog(false);
+                setEditingPipelineId(null);
+              }}>
                 Cancel
               </Button>
               <Button onClick={handleCreate} disabled={isCreating}>
                 {isCreating ? <RefreshCw className="h-4 w-4 animate-spin mr-2" /> : null}
-                Create Pipeline
+                {editingPipelineId ? 'Save Changes' : 'Create Pipeline'}
               </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <AlertDialog open={!!pipelineToDelete} onOpenChange={(open) => {
+          if (!open && actionId === null) setPipelineToDelete(null);
+        }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete this pipeline?</AlertDialogTitle>
+              <AlertDialogDescription>
+                “{pipelineToDelete?.name || 'Pipeline'}” and its configuration will be permanently deleted.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={actionId !== null}>Keep pipeline</AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                disabled={actionId !== null}
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (pipelineToDelete) void handleDelete(pipelineToDelete.id);
+                }}
+              >
+                {actionId === pipelineToDelete?.id ? 'Deleting…' : 'Delete pipeline'}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         <Dialog open={!!selectedPipeline} onOpenChange={() => setSelectedPipeline(null)}>
           <DialogContent className="max-w-2xl">
@@ -956,13 +1275,13 @@ export default function PipelinesPage() {
                     <Card>
                       <CardContent className="p-4">
                         <p className="text-sm text-muted-foreground mb-1">Success Rate</p>
-                        <p className="text-2xl font-bold">{selectedPipeline.successRate}%</p>
+                        <p className="text-2xl font-bold">{selectedPipeline.successRate === null ? '—' : `${selectedPipeline.successRate}%`}</p>
                       </CardContent>
                     </Card>
                   </div>
                   <div>
                     <p className="text-sm font-medium mb-2">Pipeline Health</p>
-                    <Progress value={selectedPipeline.successRate} className="h-2" />
+                    <Progress value={selectedPipeline.successRate ?? 0} className="h-2" />
                   </div>
                   <Separator />
                   <div className="grid grid-cols-2 gap-4 text-sm">
@@ -988,9 +1307,9 @@ export default function PipelinesPage() {
                   <Button variant="outline" onClick={() => setSelectedPipeline(null)}>
                     Close
                   </Button>
-                  <Button onClick={() => handleExecute(selectedPipeline.id)}>
+                  <Button disabled title="Pipeline execution is not available yet">
                     <Play className="h-4 w-4 mr-2" />
-                    Run Now
+                    Run unavailable
                   </Button>
                 </DialogFooter>
               </>

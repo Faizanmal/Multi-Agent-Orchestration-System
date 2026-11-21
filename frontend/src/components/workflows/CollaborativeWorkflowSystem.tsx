@@ -14,57 +14,22 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import {
   Users,
-  MessageSquare,
-  Share2,
   UserPlus,
-  Video,
-  Phone,
   Send,
-  Paperclip,
-  MoreHorizontal,
-  CheckCircle2,
-  AlertCircle,
   History,
-  Lock,
-  Unlock,
   Activity
 } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import apiClient from '@/lib/api'
-
-export interface RawMember {
-  id?: string;
-  name?: string;
-  email?: string;
-  avatar?: string;
-  role?: string;
-  status?: string;
-  last_active?: string;
-  lastActive?: string;
-  permissions?: string[];
-}
-
-export interface RawComment {
-  id?: string;
-  author_id?: string;
-  authorId?: string;
-  author_name?: string;
-  authorName?: string;
-  content?: string;
-  timestamp?: string;
-  created_at?: string;
-  resolved?: boolean;
-  is_resolved?: boolean;
-  node_id?: string;
-}
+import Link from 'next/link'
 
 interface TeamMember {
   id: string
   name: string
   email: string
   avatar?: string
-  role: 'owner' | 'editor' | 'viewer'
-  status: 'online' | 'offline' | 'away'
+  role: 'owner' | 'editor' | 'viewer' | 'commenter'
+  status: 'online' | 'offline' | 'away' | 'busy'
   lastActive: string
   permissions: string[]
 }
@@ -109,12 +74,13 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([])
   const [comments, setComments] = useState<Comment[]>([])
   const [activities, setActivities] = useState<WorkflowActivity[]>([])
+  const [collaborationSessionId, setCollaborationSessionId] = useState('')
+  const [isWorkspaceOwner, setIsWorkspaceOwner] = useState(false)
   const [loading, setLoading] = useState(true)
 
   const [newComment, setNewComment] = useState('')
   const [newMemberEmail, setNewMemberEmail] = useState('')
   const [selectedRole, setSelectedRole] = useState<string>('viewer')
-  const [isLocked, setIsLocked] = useState(false)
   const [realTimeEnabled, setRealTimeEnabled] = useState(true)
 
   const { toast } = useToast()
@@ -125,46 +91,63 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
     const loadCollaboration = async () => {
       setLoading(true)
       try {
-        const [membersRes, commentsRes] = await Promise.allSettled([
-          apiClient.getTeamMembers(),
-          apiClient.getComments(),
+        const { sessions } = await apiClient.getCollaborationSessions()
+        if (cancelled) return
+        const workspace = sessions[0]
+        if (!workspace) {
+          if (!cancelled) {
+            setCollaborationSessionId('')
+            setIsWorkspaceOwner(false)
+            setTeamMembers([])
+            setComments([])
+            setActivities([])
+          }
+          return
+        }
+        setCollaborationSessionId(workspace.session_id)
+        setIsWorkspaceOwner(workspace.is_owner)
+        const [membersRes, commentsRes, activityRes] = await Promise.allSettled([
+          apiClient.getCollaborationTeamMembers(workspace.session_id),
+          apiClient.getCollaborationComments(workspace.session_id, workflowId),
+          apiClient.getCollaborationActivity(workspace.session_id, 25),
         ])
 
         if (!cancelled && membersRes.status === 'fulfilled') {
-          const raw = membersRes.value?.members ?? (membersRes.value as { members?: unknown[] })?.members ?? []
-          const list = Array.isArray(raw) ? raw : []
-          setTeamMembers((list as RawMember[]).map((m, i: number) => ({
+          const list = membersRes.value.members ?? []
+          setTeamMembers(list.map((m, i: number) => ({
             id: String(m.id ?? `member-${i}`),
-            name: String(m.name || m.email || 'Member'),
-            email: String(m.email || ''),
-            avatar: m.avatar ? String(m.avatar) : undefined,
-            role: (['owner', 'editor', 'viewer'].includes(String(m.role))
-              ? String(m.role) as TeamMember['role']
-              : 'viewer'),
-            status: (['online', 'offline', 'away'].includes(String(m.status))
-              ? String(m.status) as TeamMember['status']
-              : 'offline'),
-            lastActive: String(m.last_active || m.lastActive || 'Unknown'),
-            permissions: Array.isArray(m.permissions) ? (m.permissions as string[]) : ['read'],
+            name: [m.user.first_name, m.user.last_name].filter(Boolean).join(' ') || m.user.username || m.user.email || 'Member',
+            email: m.user.email || '',
+            role: m.role,
+            status: m.status,
+            lastActive: m.last_active ? new Date(m.last_active).toLocaleString() : 'Never',
+            permissions: m.permissions || [],
           })))
         }
 
         if (!cancelled && commentsRes.status === 'fulfilled') {
-          const raw = commentsRes.value?.comments ?? []
-          const list = Array.isArray(raw) ? raw : []
-          setComments((list as RawComment[]).map((c, i: number) => ({
-            id: String(c.id ?? `comment-${i}`),
-            authorId: String(c.author_id || c.authorId || ''),
-            authorName: String(c.author_name || c.authorName || 'User'),
-            content: String(c.content || ''),
-            timestamp: String(c.timestamp || c.created_at || ''),
-            resolved: Boolean(c.resolved),
-            nodeId: c.node_id ? String(c.node_id) : undefined,
+          setComments(commentsRes.value.comments.map((c) => ({
+            id: c.id,
+            authorId: String(c.author.id || ''),
+            authorName: [c.author.first_name, c.author.last_name].filter(Boolean).join(' ') || c.author.username || 'User',
+            content: c.content,
+            timestamp: new Date(c.created_at).toLocaleString(),
+            resolved: c.resolved,
+            nodeId: c.node_id || undefined,
           })))
         }
 
-        // Activity feed requires a collaboration session; leave empty until available
-        if (!cancelled) setActivities([])
+        if (!cancelled && activityRes.status === 'fulfilled') {
+          setActivities(activityRes.value.activities.map((activity) => ({
+            id: activity.id,
+            userId: String(activity.user.id || ''),
+            userName: activity.user.username || 'System',
+            action: activity.action.replaceAll('_', ' '),
+            description: Object.entries(activity.details || {}).map(([key, value]) => `${key}: ${String(value)}`).join(' · '),
+            timestamp: new Date(activity.timestamp).toLocaleString(),
+            type: activity.action.includes('comment') ? 'comment' : activity.action.includes('member') ? 'share' : 'edit',
+          })))
+        }
       } catch (err) {
         console.error('Failed to load collaboration data', err)
         if (!cancelled) {
@@ -181,69 +164,62 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
     return () => { cancelled = true }
   }, [workflowId])
 
-  // Soft refresh of members/comments when real-time toggle is on (no fake activity)
+  // Poll the selected workspace while live updates are enabled.
   useEffect(() => {
-    if (!realTimeEnabled) return
+    if (!realTimeEnabled || !collaborationSessionId) return
     const interval = setInterval(async () => {
       try {
         const [membersRes, commentsRes] = await Promise.allSettled([
-          apiClient.getTeamMembers(),
-          apiClient.getComments(),
+          apiClient.getCollaborationTeamMembers(collaborationSessionId),
+          apiClient.getCollaborationComments(collaborationSessionId, workflowId),
         ])
         if (membersRes.status === 'fulfilled') {
-          const raw = membersRes.value?.members ?? []
-          if (Array.isArray(raw)) {
-            setTeamMembers((raw as RawMember[]).map((m, i: number) => ({
-              id: String(m.id ?? `member-${i}`),
-              name: String(m.name || m.email || 'Member'),
-              email: String(m.email || ''),
-              avatar: m.avatar ? String(m.avatar) : undefined,
-              role: (['owner', 'editor', 'viewer'].includes(String(m.role))
-                ? String(m.role) as TeamMember['role']
-                : 'viewer'),
-              status: (['online', 'offline', 'away'].includes(String(m.status))
-                ? String(m.status) as TeamMember['status']
-                : 'offline'),
-              lastActive: String(m.last_active || m.lastActive || 'Unknown'),
-              permissions: Array.isArray(m.permissions) ? (m.permissions as string[]) : ['read'],
-            })))
-          }
+          setTeamMembers(membersRes.value.members.map((m) => ({
+            id: m.id,
+            name: [m.user.first_name, m.user.last_name].filter(Boolean).join(' ') || m.user.username || m.user.email || 'Member',
+            email: m.user.email || '',
+            role: m.role,
+            status: m.status,
+            lastActive: m.last_active ? new Date(m.last_active).toLocaleString() : 'Never',
+            permissions: m.permissions || [],
+          })))
         }
         if (commentsRes.status === 'fulfilled') {
-          const raw = commentsRes.value?.comments ?? []
-          if (Array.isArray(raw)) {
-            setComments((raw as RawComment[]).map((c, i: number) => ({
-              id: String(c.id ?? `comment-${i}`),
-              authorId: String(c.author_id || c.authorId || ''),
-              authorName: String(c.author_name || c.authorName || 'User'),
-              content: String(c.content || ''),
-              timestamp: String(c.timestamp || c.created_at || ''),
-              resolved: Boolean(c.resolved),
-              nodeId: c.node_id ? String(c.node_id) : undefined,
-            })))
-          }
+          setComments(commentsRes.value.comments.map((c) => ({
+            id: c.id,
+            authorId: String(c.author.id || ''),
+            authorName: [c.author.first_name, c.author.last_name].filter(Boolean).join(' ') || c.author.username || 'User',
+            content: c.content,
+            timestamp: new Date(c.created_at).toLocaleString(),
+            resolved: c.resolved,
+            nodeId: c.node_id || undefined,
+          })))
         }
       } catch {
         // ignore polling errors
       }
     }, 15000)
     return () => clearInterval(interval)
-  }, [realTimeEnabled])
+  }, [realTimeEnabled, collaborationSessionId, workflowId])
 
   const addComment = async () => {
     if (!newComment.trim()) return
+    if (!collaborationSessionId) {
+      toast({ title: 'Create a team workspace first', description: 'Set one up in Settings → Team to share workflow comments.', variant: 'destructive' })
+      return
+    }
     const content = newComment.trim()
 
     try {
-      const saved = await apiClient.addComment(content)
+      const saved = await apiClient.addCollaborationComment(collaborationSessionId, content, workflowId)
       const comment: Comment = {
-        id: String(saved.id || `comment_${Date.now()}`),
-        authorId: String(saved.author_id || currentUserId),
-        authorName: String(saved.author_name || 'Current User'),
-        content: String(saved.content || content),
-        timestamp: String(saved.timestamp || 'Just now'),
+        id: saved.comment_id,
+        authorId: String(saved.author.id || currentUserId),
+        authorName: [saved.author.first_name, saved.author.last_name].filter(Boolean).join(' ') || saved.author.username || 'You',
+        content: saved.content,
+        timestamp: new Date(saved.created_at).toLocaleString(),
         resolved: Boolean(saved.resolved),
-        nodeId: saved.node_id ? String(saved.node_id) : undefined,
+        nodeId: saved.node_id || undefined,
       }
       setComments(prev => [comment, ...prev])
       setNewComment('')
@@ -264,26 +240,22 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
 
   const inviteMember = async () => {
     if (!newMemberEmail.trim()) return
+    if (!collaborationSessionId || !isWorkspaceOwner) {
+      toast({ title: 'Workspace owner access required', description: 'Create a team workspace or ask its owner to invite members.', variant: 'destructive' })
+      return
+    }
     const email = newMemberEmail.trim()
 
     try {
-      const saved = await apiClient.inviteTeamMember(
-        email,
-        selectedRole,
-        selectedRole === 'owner' ? ['read', 'write', 'delete', 'share'] :
-        selectedRole === 'editor' ? ['read', 'write', 'comment'] :
-        ['read', 'comment']
-      )
+      const saved = await apiClient.inviteCollaborator(collaborationSessionId, email, selectedRole)
       const newMember: TeamMember = {
-        id: String(saved.id || `member_${Date.now()}`),
-        name: String(saved.name || email.split('@')[0]),
-        email: String(saved.email || email),
-        role: (['owner', 'editor', 'viewer'].includes(String(saved.role))
-          ? String(saved.role) as TeamMember['role']
-          : selectedRole as TeamMember['role']),
-        status: 'offline',
-        lastActive: String(saved.last_active || 'Never'),
-        permissions: Array.isArray(saved.permissions) ? saved.permissions : ['read', 'comment'],
+        id: saved.member_id,
+        name: saved.user.username || email.split('@')[0],
+        email: saved.user.email || email,
+        role: saved.role as TeamMember['role'],
+        status: saved.status as TeamMember['status'],
+        lastActive: 'Never',
+        permissions: saved.permissions,
       }
       setTeamMembers(prev => [...prev, newMember])
       setNewMemberEmail('')
@@ -299,41 +271,6 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
         description: 'Could not invite team member',
         variant: 'destructive',
       })
-    }
-  }
-
-  const toggleCommentResolution = (commentId: string) => {
-    setComments(prev => 
-      prev.map(comment => 
-        comment.id === commentId 
-          ? { ...comment, resolved: !comment.resolved }
-          : comment
-      )
-    )
-  }
-
-  const updateMemberRole = (memberId: string, newRole: string) => {
-    setTeamMembers(prev => 
-      prev.map(member => 
-        member.id === memberId 
-          ? { 
-              ...member, 
-              role: newRole as TeamMember['role'],
-              permissions: newRole === 'owner' ? ['read', 'write', 'delete', 'share'] :
-                          newRole === 'editor' ? ['read', 'write', 'comment'] :
-                          ['read', 'comment']
-            }
-          : member
-      )
-    )
-
-    toast({
-      title: 'Role Updated',
-      description: `Member role updated to ${newRole}`,
-    })
-
-    if (onCollaborationUpdate) {
-      onCollaborationUpdate({ event: 'member_role_changed', payload: { memberId, newRole } })
     }
   }
 
@@ -365,7 +302,7 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
             Collaborative Workspace
           </h2>
           <p className="text-muted-foreground">
-            Real-time collaboration and team workflow management
+            Shared team members, workflow comments, and activity
           </p>
         </div>
         
@@ -373,25 +310,7 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
           {workflowId && (
             <div className="text-xs text-muted-foreground mr-3">Workflow: <span className="font-medium">{workflowId}</span></div>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setIsLocked(!isLocked)}
-            className={isLocked ? 'text-red-600' : 'text-green-600'}
-          >
-            {isLocked ? <Lock className="w-4 h-4 mr-2" /> : <Unlock className="w-4 h-4 mr-2" />}
-            {isLocked ? 'Locked' : 'Unlocked'}
-          </Button>
-          
-          <Button size="sm" variant="outline">
-            <Video className="w-4 h-4 mr-2" />
-            Start Meeting
-          </Button>
-          
-          <Button size="sm">
-            <Share2 className="w-4 h-4 mr-2" />
-            Share Workflow
-          </Button>
+          {!collaborationSessionId && <Button size="sm" variant="outline" asChild><Link href="/settings/team">Set up team workspace</Link></Button>}
         </div>
       </div>
 
@@ -460,20 +379,23 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
                     placeholder="Enter email address"
                     value={newMemberEmail}
                     onChange={(e) => setNewMemberEmail(e.target.value)}
+                    type="email"
+                    disabled={!isWorkspaceOwner}
                   />
                 </div>
-                <Select value={selectedRole} onValueChange={setSelectedRole}>
+                <Select value={selectedRole} onValueChange={setSelectedRole} disabled={!isWorkspaceOwner}>
                   <SelectTrigger className="w-32">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="viewer">Viewer</SelectItem>
                     <SelectItem value="editor">Editor</SelectItem>
-                    <SelectItem value="owner">Owner</SelectItem>
+                    <SelectItem value="commenter">Commenter</SelectItem>
                   </SelectContent>
                 </Select>
-                <Button onClick={inviteMember}>Invite</Button>
+                <Button onClick={() => void inviteMember()} disabled={!isWorkspaceOwner || !newMemberEmail.trim()}>Invite</Button>
               </div>
+              {!isWorkspaceOwner && <p className="mt-3 text-sm text-muted-foreground">Only a workspace owner can invite members. {collaborationSessionId ? 'Ask the owner to add your teammate.' : <Link className="underline" href="/settings/team">Create a team workspace</Link>}</p>}
             </CardContent>
           </Card>
 
@@ -521,30 +443,7 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
                       </div>
                     </div>
 
-                    <div className="flex items-center space-x-2">
-                      <Select
-                        value={member.role}
-                        onValueChange={(value) => updateMemberRole(member.id, value)}
-                        disabled={member.id === currentUserId}
-                      >
-                        <SelectTrigger className="w-28">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="viewer">Viewer</SelectItem>
-                          <SelectItem value="editor">Editor</SelectItem>
-                          <SelectItem value="owner">Owner</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      
-                      <Button size="sm" variant="ghost">
-                        <Phone className="w-4 h-4" />
-                      </Button>
-                      
-                      <Button size="sm" variant="ghost">
-                        <MessageSquare className="w-4 h-4" />
-                      </Button>
-                    </div>
+                    <Badge variant="outline" className="capitalize">{member.role}</Badge>
                   </div>
                 </CardContent>
               </Card>
@@ -567,11 +466,8 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
                   rows={3}
                 />
                 <div className="flex justify-between items-center">
-                  <Button variant="outline" size="sm">
-                    <Paperclip className="w-4 h-4 mr-2" />
-                    Attach File
-                  </Button>
-                  <Button onClick={addComment}>
+                  <div />
+                  <Button onClick={() => void addComment()} disabled={!newComment.trim() || !collaborationSessionId}>
                     <Send className="w-4 h-4 mr-2" />
                     Post Comment
                   </Button>
@@ -611,21 +507,7 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
                       </div>
 
                       <div className="flex items-center space-x-2">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => toggleCommentResolution(comment.id)}
-                        >
-                          {comment.resolved ? (
-                            <CheckCircle2 className="w-4 h-4 text-green-500" />
-                          ) : (
-                            <AlertCircle className="w-4 h-4 text-yellow-500" />
-                          )}
-                        </Button>
-                        
-                        <Button size="sm" variant="ghost">
-                          <MoreHorizontal className="w-4 h-4" />
-                        </Button>
+                        <Badge variant={comment.resolved ? 'secondary' : 'outline'}>{comment.resolved ? 'Resolved' : 'Open'}</Badge>
                       </div>
                     </div>
                   </div>
@@ -697,7 +579,7 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
             <CardHeader>
               <CardTitle>Collaboration Settings</CardTitle>
               <CardDescription>
-                Configure collaboration preferences and permissions
+                Control how often this panel refreshes shared workspace data.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
@@ -705,9 +587,7 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
                 <div className="flex items-center justify-between">
                   <div>
                     <Label>Real-time Updates</Label>
-                    <p className="text-sm text-muted-foreground">
-                      Enable live collaboration and activity updates
-                    </p>
+                    <p className="text-sm text-muted-foreground">Refresh members and comments while this panel is open.</p>
                   </div>
                   <Button
                     variant={realTimeEnabled ? "default" : "outline"}
@@ -719,43 +599,9 @@ const CollaborativeWorkflowSystem: React.FC<CollaborativeWorkflowSystemProps> = 
 
                 <Separator />
 
-                <div className="space-y-3">
-                  <Label>Default Member Role</Label>
-                  <Select defaultValue="viewer">
-                    <SelectTrigger className="w-48">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="viewer">Viewer</SelectItem>
-                      <SelectItem value="editor">Editor</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <Separator />
-
-                <div className="space-y-3">
-                  <Label>Notification Preferences</Label>
-                  <div className="space-y-2">
-                    <div className="flex items-center space-x-2">
-                      <input type="checkbox" id="email-notifications" defaultChecked />
-                      <label htmlFor="email-notifications" className="text-sm">
-                        Email notifications for comments
-                      </label>
-                    </div>
-                    <div className="flex items-center space-x-2">
-                      <input type="checkbox" id="workflow-changes" defaultChecked />
-                      <label htmlFor="workflow-changes" className="text-sm">
-                        Notify on workflow changes
-                      </label>
-                    </div>
-                    <div className="flex items-center space-x-2">
-                      <input type="checkbox" id="execution-alerts" />
-                      <label htmlFor="execution-alerts" className="text-sm">
-                        Execution status alerts
-                      </label>
-                    </div>
-                  </div>
+                <div className="space-y-1">
+                  <Label>Refresh interval</Label>
+                  <p className="text-sm text-muted-foreground">When enabled, member and comment updates refresh every 15 seconds.</p>
                 </div>
               </div>
             </CardContent>

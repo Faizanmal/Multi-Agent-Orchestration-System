@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useMultiModel } from '@/hooks/useMultiModel';
 import { useWebSocket } from '@/hooks/useWebSocket';
+import { getWebSocketBaseUrl } from '@/lib/websocket-url';
 import { FeedbackWidget } from './FeedbackWidget';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -11,8 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Send, Loader2, User, Bot } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { CodeHighlighter } from '@/components/chat/CodeHighlighter';
 import { toast } from 'sonner';
 import { AgentThinkingIndicator } from './chat/AgentThinkingIndicator';
 
@@ -38,7 +38,7 @@ export function ChatInterface({ sessionId, agentId }: ChatInterfaceProps) {
   const [thinkingStatus, setThinkingStatus] = useState<string | null>(null);
   const { chat, loading } = useMultiModel();
   const { connectionStatus, sendMessage: wsSend } = useWebSocket({
-    url: `${process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:8000'}/ws/session/${sessionId}/`,
+    url: `${getWebSocketBaseUrl()}/ws/session/${sessionId}/`,
     onMessage: (msg) => {
       if (msg.type === 'stream_start') {
         setIsStreaming(true);
@@ -223,16 +223,11 @@ export function ChatInterface({ sessionId, agentId }: ChatInterfaceProps) {
                             const match = /language-(\w+)/.exec(className || '');
                             const isInline = !match && !String(children).includes('\n');
                             return !isInline && match ? (
-                              <SyntaxHighlighter
-                                // @ts-expect-error prism theme export type mismatch
-                                style={oneDark}
+                              <CodeHighlighter
                                 language={match[1]}
-                                PreTag="div"
+                                code={String(children).replace(/\n$/, '')}
                                 className="rounded-md text-sm"
-                                {...props}
-                              >
-                                {String(children).replace(/\n$/, '')}
-                              </SyntaxHighlighter>
+                              />
                             ) : (
                               <code className="bg-muted px-1 py-0.5 rounded text-sm font-mono" {...props}>
                                 {children}

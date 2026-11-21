@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db.models import Avg, Count, Q
 from django.utils.html import escape
 from rest_framework import serializers
@@ -66,9 +67,31 @@ class SessionSerializer(serializers.ModelSerializer):
 
 class TaskSerializer(serializers.ModelSerializer):
     assigned_agent = AgentSerializer(read_only=True)
-    assigned_agent_id = serializers.UUIDField(write_only=True)
-    subtasks = serializers.SerializerMethodField()
+    assigned_agent_id = serializers.PrimaryKeyRelatedField(
+        source="assigned_agent",
+        queryset=Agent.objects.none(),
+        write_only=True,
+        required=False,
+        allow_null=True,
+    )
+    session = serializers.PrimaryKeyRelatedField(read_only=True)
+    session_id = serializers.PrimaryKeyRelatedField(
+        source="session",
+        queryset=Session.objects.none(),
+        write_only=True,
+        required=False,
+    )
+    task_type = serializers.CharField(required=False, default="general", max_length=50)
     duration = serializers.SerializerMethodField()
+
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user and user.is_authenticated:
+            fields["assigned_agent_id"].queryset = Agent.objects.filter(owner=user)
+            fields["session_id"].queryset = Session.objects.filter(user=user)
+        return fields
 
     class Meta:
         model = Task
@@ -76,30 +99,36 @@ class TaskSerializer(serializers.ModelSerializer):
             "id",
             "title",
             "description",
+            "task_type",
             "input_data",
             "output_data",
             "status",
             "priority",
             "assigned_agent",
             "assigned_agent_id",
-            "parent_task",
-            "subtasks",
+            "session",
+            "session_id",
+            "created_by",
             "created_at",
             "started_at",
             "completed_at",
-            "error_message",
+            "estimated_duration",
+            "actual_duration",
             "duration",
         ]
         read_only_fields = [  # noqa: RUF012
             "id",
+            "session",
+            "created_by",
             "created_at",
             "started_at",
             "completed_at",
+            "actual_duration",
         ]
 
-    def get_subtasks(self, obj):
-        subtasks = obj.subtasks.all()
-        return TaskSerializer(subtasks, many=True).data
+        extra_kwargs = {  # noqa: RUF012
+            "description": {"required": False, "allow_blank": True}
+        }
 
     def get_duration(self, obj):
         if obj.started_at and obj.completed_at:
@@ -248,10 +277,12 @@ class MultiModalMessageSerializer(serializers.Serializer):
 
         message_type = self.initial_data.get("message_type", "text")
 
-        # File size validation (50MB max)
-        max_size = 50 * 1024 * 1024
+        max_size = settings.MAX_FILE_UPLOAD_SIZE
         if value.size > max_size:
-            raise serializers.ValidationError("File size cannot exceed 50MB")
+            max_size_mb = max_size // (1024 * 1024)
+            raise serializers.ValidationError(
+                f"File size cannot exceed {max_size_mb}MB"
+            )
 
         # File type validation
         allowed_types = {

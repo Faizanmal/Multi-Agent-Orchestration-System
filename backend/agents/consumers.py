@@ -4,12 +4,8 @@ from datetime import UTC, datetime
 
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
-from django.contrib.auth import get_user_model
 
-from .models import Agent, Message, Session
-
-# Get the custom user model
-User = get_user_model()
+from .models import Agent, Message, MessageType, Session
 
 logger = logging.getLogger(__name__)
 
@@ -59,20 +55,24 @@ class SessionConsumer(AsyncWebsocketConsumer):
 
     async def connect(self):
         self.session_id = self.scope["url_route"]["kwargs"]["session_id"]
-        self.session_group_name = f"session_{self.session_id}"
+        self.session_group_name = None
+        self.user = self.scope.get("user")
+        if not self.user or not self.user.is_authenticated:
+            await self.close(code=4401)
+            return
 
-        print(f"DEBUG: WebSocket connection attempt for session: {self.session_id}")
-        print(f"DEBUG: Group name: {self.session_group_name}")
+        session = await self.get_owned_session(self.session_id, self.user.pk)
+        if not session:
+            await self.close(code=4404)
+            return
 
-        # Ensure session exists with default agents
-        session = await self.ensure_session_exists()
-        print(f"DEBUG: Session ensured: {session.id if session else 'None'}")
+        self.session_db_id = session["id"]
+        self.session_group_name = f"session_{self.session_db_id}"
 
         # Join session group
         await self.channel_layer.group_add(self.session_group_name, self.channel_name)
 
         await self.accept()
-        print(f"DEBUG: WebSocket connection accepted for session: {self.session_id}")
 
         # Send connection confirmation
         await self.send(
@@ -87,17 +87,21 @@ class SessionConsumer(AsyncWebsocketConsumer):
 
     async def disconnect(self, close_code):
         # Leave session group
-        await self.channel_layer.group_discard(
-            self.session_group_name, self.channel_name
-        )
+        if self.session_group_name:
+            await self.channel_layer.group_discard(
+                self.session_group_name, self.channel_name
+            )
 
     async def receive(self, text_data):
         try:
             data = json.loads(text_data)
             message_type = data.get("type", "message")
 
-            logger.info(f"Received message: {data}")
-            print(f"DEBUG: Received WebSocket message: {data}")
+            logger.info(
+                "Received WebSocket event type=%s session=%s",
+                message_type,
+                self.session_db_id,
+            )
 
             if message_type == "chat_message":
                 await self.handle_chat_message(data)
@@ -115,15 +119,22 @@ class SessionConsumer(AsyncWebsocketConsumer):
             await self.send_error("Invalid JSON format")
         except Exception as e:  # noqa: BLE001
             logger.error(f"WebSocket receive error: {e!s}")
-            await self.send_error(f"Processing error: {e!s}")
+            await self.send_error("The request could not be processed.")
 
     async def handle_chat_message(self, data):
         """Handle incoming chat message"""
         content = data.get("content", "")
-        user_id = data.get("user_id")
         message_type = data.get("message_type", "text")
 
-        print(f"DEBUG: Processing chat message: content='{content}', user_id={user_id}")
+        if not isinstance(content, str):
+            await self.send_error("Message content must be text.")
+            return
+        if len(content) > 100_000:
+            await self.send_error("Message content cannot exceed 100,000 characters.")
+            return
+        if message_type not in MessageType.values:
+            await self.send_error("Unsupported message type.")
+            return
 
         if not content and message_type == "text":
             await self.send_error("Message content is required")
@@ -131,12 +142,7 @@ class SessionConsumer(AsyncWebsocketConsumer):
 
         # Get session and user
         session = await self.get_session()
-        user = await self.get_user(user_id) if user_id else None
-
-        print(f"DEBUG: Session found: {session is not None}")
-        if session:
-            print(f"DEBUG: Session name: {session['name']}")
-            print(f"DEBUG: Session agents count: {session['agents_count']}")
+        user = self.user
 
         if not session:
             await self.send_error("Session not found")
@@ -144,13 +150,15 @@ class SessionConsumer(AsyncWebsocketConsumer):
 
         # Create message and get sender info
         message_info = await self.create_message_with_sender_info(
-            session, user, content, message_type, data.get("metadata", {})
+            session,
+            user,
+            content,
+            message_type,
+            data.get("metadata") if isinstance(data.get("metadata"), dict) else {},
         )
         message_id = message_info["id"]
         sender_name = message_info["sender"]
         created_at = message_info["created_at"]
-
-        print(f"DEBUG: Message created: {message_id}")
 
         # Broadcast to session group
         await self.channel_layer.group_send(
@@ -167,22 +175,14 @@ class SessionConsumer(AsyncWebsocketConsumer):
             },
         )
 
-        print(f"DEBUG: Message broadcasted to group: {self.session_group_name}")
-
         # Process with agents (async)
-        print("DEBUG: About to call process_with_agents")
         try:
-            result = await self.process_with_agents(
+            await self.process_with_agents(
                 session, message_id, content, self.session_group_name
             )
-            print(
-                f"DEBUG: process_with_agents completed successfully with result: {result}"
-            )
-        except Exception as e:  # noqa: BLE001
-            print(f"DEBUG: process_with_agents failed with error: {e}")
-            import traceback
-
-            traceback.print_exc()
+        except Exception:
+            logger.exception("WebSocket agent processing failed")
+            await self.send_error("The message was saved, but agent processing failed.")
 
     async def handle_agent_command(self, data):
         """Handle agent-specific commands"""
@@ -395,188 +395,49 @@ class SessionConsumer(AsyncWebsocketConsumer):
         )
 
     @database_sync_to_async
-    def ensure_session_exists(self):
-        """Ensure session exists with default agents"""
-        try:
-            # Try to get session by ID if it's a valid UUID
-            import uuid as uuid_module
-
-            try:
-                session_uuid = uuid_module.UUID(self.session_id)
-                session = Session.objects.get(id=session_uuid)
-                return session
-            except ValueError:
-                # If session_id is not a valid UUID, try to find by name or create new
-                pass
-
-            # Try to find session by name for string IDs
-            try:
-                session = Session.objects.get(name=self.session_id)
-                return session
-            except Session.DoesNotExist:
-                pass
-
-        except Session.DoesNotExist:
-            pass
-
-        # Create new session with proper UUID
+    def get_owned_session(self, session_id, user_id):
+        """Resolve a UUID session only when it belongs to the authenticated user."""
         import uuid as uuid_module
 
-        # User is already imported at the top of the file
+        try:
+            session_uuid = uuid_module.UUID(session_id)
+        except (TypeError, ValueError):
+            return None
 
-        # Get or create a default user for WebSocket sessions
-        # Note: CustomUser uses email as USERNAME_FIELD
-        default_user, _ = User.objects.get_or_create(
-            email="websocket@example.com",
-            defaults={
-                "username": "websocket_user",
-                "first_name": "WebSocket",
-                "last_name": "User",
-            },
-        )
+        try:
+            session = Session.objects.prefetch_related("agents").get(
+                id=session_uuid, user_id=user_id, is_active=True
+            )
+        except Session.DoesNotExist:
+            return None
 
-        session = Session.objects.create(
-            name=f"Session {self.session_id}",
-            user=default_user,
-            context={
-                "created_via": "websocket",
-                "original_session_id": self.session_id,
-            },
-        )
-
-        # Create default agents for this session — reuse platform agents, don't duplicate
-        default_agent_names = [
-            "Master Orchestrator",
-            "Vision Analyst",
-            "Logic Engine",
-            "Action Executor",
-        ]
-        existing_agents = list(
-            Agent.objects.filter(name__in=default_agent_names, is_active=True)[:4]
-        )
-
-        if not existing_agents:
-            default_agents = [
-                {
-                    "name": "Master Orchestrator",
-                    "type": "orchestrator",
-                    "capabilities": [
-                        "task_coordination",
-                        "agent_management",
-                        "workflow_optimization",
-                    ],
-                },
-                {
-                    "name": "Vision Analyst",
-                    "type": "vision",
-                    "capabilities": [
-                        "image_analysis",
-                        "object_detection",
-                        "visual_reasoning",
-                    ],
-                },
-                {
-                    "name": "Logic Engine",
-                    "type": "reasoning",
-                    "capabilities": [
-                        "logical_reasoning",
-                        "problem_solving",
-                        "analysis",
-                    ],
-                },
-            ]
-            for agent_data in default_agents:
-                agent = Agent.objects.create(
-                    name=agent_data["name"],
-                    type=agent_data["type"],
-                    capabilities=agent_data["capabilities"],
-                    owner=default_user,
-                    is_active=True,
-                    status="idle",
-                )
-                existing_agents.append(agent)
-        else:
-            for agent in existing_agents:
-                session.agents.add(agent)
-            return session
-
-        for agent in existing_agents:
-            session.agents.add(agent)
-
-        return session
+        return {
+            "id": str(session.id),
+            "name": session.name,
+            "user_id": str(session.user_id),
+            "agents_count": session.agents.count(),
+            "is_active": session.is_active,
+            "context": session.context,
+            "session_obj": session,
+        }
 
     @database_sync_to_async
     def get_session(self):
         """Get session from database with eager loaded data"""
         try:
-            # Try UUID first
-            import uuid as uuid_module
-
-            try:
-                session_uuid = uuid_module.UUID(self.session_id)
-                session = Session.objects.prefetch_related("agents").get(
-                    id=session_uuid
-                )
-                return {
-                    "id": str(session.id),
-                    "name": session.name,
-                    "user_id": str(session.user_id),
-                    "agents_count": session.agents.count(),
-                    "is_active": session.is_active,
-                    "context": session.context,
-                    "session_obj": session,  # Keep reference for later use
-                }
-            except ValueError:
-                # Fall back to name lookup for string IDs
-                pass
-
-            # Try to find session by name for string IDs
-            try:
-                session = Session.objects.prefetch_related("agents").get(
-                    name=self.session_id
-                )
-                return {
-                    "id": str(session.id),
-                    "name": session.name,
-                    "user_id": str(session.user_id),
-                    "agents_count": session.agents.count(),
-                    "is_active": session.is_active,
-                    "context": session.context,
-                    "session_obj": session,
-                }
-            except Session.DoesNotExist:
-                pass
-
-            # Try to find by original session ID in context
-            try:
-                session = Session.objects.prefetch_related("agents").get(
-                    context__original_session_id=self.session_id
-                )
-                return {
-                    "id": str(session.id),
-                    "name": session.name,
-                    "user_id": str(session.user_id),
-                    "agents_count": session.agents.count(),
-                    "is_active": session.is_active,
-                    "context": session.context,
-                    "session_obj": session,
-                }
-            except Session.DoesNotExist:
-                pass
-
+            session = Session.objects.prefetch_related("agents").get(
+                id=self.session_db_id, user_id=self.user.pk, is_active=True
+            )
+            return {
+                "id": str(session.id),
+                "name": session.name,
+                "user_id": str(session.user_id),
+                "agents_count": session.agents.count(),
+                "is_active": session.is_active,
+                "context": session.context,
+                "session_obj": session,
+            }
         except Session.DoesNotExist:
-            pass
-
-        return None
-
-    @database_sync_to_async
-    def get_user(self, user_id):
-        """Get user from database"""
-        try:
-            user = User.objects.get(id=user_id)
-            return {"id": str(user.id), "username": user.username, "email": user.email}
-        except User.DoesNotExist:
-            return None
             return None
 
     @database_sync_to_async
@@ -584,23 +445,13 @@ class SessionConsumer(AsyncWebsocketConsumer):
         self, session, user, content, message_type, metadata
     ):
         """Create message in database and return serialized info"""
-        # Get the actual session object if it's a dict
-        if isinstance(session, dict):
-            session_obj = session["session_obj"]
-        else:
-            session_obj = session
-
-        # Get user object if it's a dict
-        user_obj = None
-        if user and isinstance(user, dict):
-            user_id = user["id"]
-            user_obj = User.objects.get(id=user_id)
-        elif user:
-            user_obj = user
+        session_obj = Session.objects.get(
+            id=self.session_db_id, user_id=self.user.pk, is_active=True
+        )
 
         message = Message.objects.create(
             session=session_obj,
-            sender=user_obj,
+            sender=user,
             content=content,
             message_type=message_type,
             metadata=metadata,
@@ -608,7 +459,7 @@ class SessionConsumer(AsyncWebsocketConsumer):
 
         return {
             "id": str(message.id),
-            "sender": user_obj.username if user_obj else "Anonymous",
+            "sender": user.username,
             "created_at": message.created_at.isoformat(),
         }
 
@@ -792,7 +643,9 @@ class SessionConsumer(AsyncWebsocketConsumer):
     def activate_agent(self, agent_id):
         """Activate agent"""
         try:
-            agent = Agent.objects.get(id=agent_id)
+            agent = Agent.objects.get(
+                id=agent_id, owner_id=self.user.pk, sessions__id=self.session_db_id
+            )
             agent.status = "active"
             agent.save()
             return True
@@ -803,7 +656,9 @@ class SessionConsumer(AsyncWebsocketConsumer):
     def deactivate_agent(self, agent_id):
         """Deactivate agent"""
         try:
-            agent = Agent.objects.get(id=agent_id)
+            agent = Agent.objects.get(
+                id=agent_id, owner_id=self.user.pk, sessions__id=self.session_db_id
+            )
             agent.status = "idle"
             agent.save()
             return True
@@ -814,7 +669,9 @@ class SessionConsumer(AsyncWebsocketConsumer):
     def get_agent_status(self, agent_id):
         """Get agent status"""
         try:
-            agent = Agent.objects.get(id=agent_id)
+            agent = Agent.objects.get(
+                id=agent_id, owner_id=self.user.pk, sessions__id=self.session_db_id
+            )
             return {
                 "id": str(agent.id),
                 "name": agent.name,
@@ -830,6 +687,15 @@ class UserConsumer(AsyncWebsocketConsumer):
 
     async def connect(self):
         self.user_id = self.scope["url_route"]["kwargs"]["user_id"]
+        self.user_group_name = None
+        self.user = self.scope.get("user")
+        if (
+            not self.user
+            or not self.user.is_authenticated
+            or str(self.user.pk) != self.user_id
+        ):
+            await self.close(code=4401)
+            return
         self.user_group_name = f"user_{self.user_id}"
 
         # Join user group
@@ -850,7 +716,10 @@ class UserConsumer(AsyncWebsocketConsumer):
 
     async def disconnect(self, close_code):
         # Leave user group
-        await self.channel_layer.group_discard(self.user_group_name, self.channel_name)
+        if self.user_group_name:
+            await self.channel_layer.group_discard(
+                self.user_group_name, self.channel_name
+            )
 
     async def receive(self, text_data):
         try:
@@ -895,6 +764,15 @@ class AgentConsumer(AsyncWebsocketConsumer):
 
     async def connect(self):
         self.agent_id = self.scope["url_route"]["kwargs"]["agent_id"]
+        self.agent_group_name = None
+        self.user = self.scope.get("user")
+        if not self.user or not self.user.is_authenticated:
+            await self.close(code=4401)
+            return
+        agent_info = await self.get_agent_info()
+        if not agent_info:
+            await self.close(code=4404)
+            return
         self.agent_group_name = f"agent_{self.agent_id}"
 
         # Join agent group
@@ -903,15 +781,16 @@ class AgentConsumer(AsyncWebsocketConsumer):
         await self.accept()
 
         # Send agent info
-        agent_info = await self.get_agent_info()
-        if agent_info:
-            await self.send(
-                text_data=json.dumps({"type": "agent_connected", "agent": agent_info})
-            )
+        await self.send(
+            text_data=json.dumps({"type": "agent_connected", "agent": agent_info})
+        )
 
     async def disconnect(self, close_code):
         # Leave agent group
-        await self.channel_layer.group_discard(self.agent_group_name, self.channel_name)
+        if self.agent_group_name:
+            await self.channel_layer.group_discard(
+                self.agent_group_name, self.channel_name
+            )
 
     async def receive(self, text_data):
         try:
@@ -944,7 +823,7 @@ class AgentConsumer(AsyncWebsocketConsumer):
     def get_agent_info(self):
         """Get agent information"""
         try:
-            agent = Agent.objects.get(id=self.agent_id)
+            agent = Agent.objects.get(id=self.agent_id, owner_id=self.user.pk)
             return {
                 "id": str(agent.id),
                 "name": agent.name,

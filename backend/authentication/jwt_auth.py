@@ -95,7 +95,9 @@ class WebSocketJWTAuthMiddleware:
                 payload = decode_access_token(token)
                 user_id = payload.get("sub")
                 user = await database_sync_to_async(
-                    lambda: User.objects.filter(id=user_id, is_active=True).first()
+                    lambda: User.objects.filter(
+                        id=user_id, is_active=True, account_locked=False
+                    ).first()
                 )()
                 if user:
                     scope["user"] = user

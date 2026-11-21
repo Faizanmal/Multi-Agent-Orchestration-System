@@ -24,20 +24,11 @@ interface UseWebSocketReturn {
   disconnect: () => void;
 }
 
-// Global singleton to prevent multiple connections
-let globalWebSocket: WebSocket | null = null;
-let globalWebSocketUrl: string | null = null;
-let globalConnectionStatus: 'connecting' | 'connected' | 'disconnected' | 'error' = 'disconnected';
-const globalMessageHandlers: Set<(message: WebSocketMessage) => void> = new Set();
-const globalConnectHandlers: Set<() => void> = new Set();
-const globalDisconnectHandlers: Set<() => void> = new Set();
-const globalErrorHandlers: Set<(error: Event) => void> = new Set();
-let connectionAttemptRef: NodeJS.Timeout | null = null;
+const MAX_RECONNECT_ATTEMPTS = 5;
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const HEARTBEAT_TIMEOUT_MS = 8_000;
 
-// Prevent rapid connection attempts
-const CONNECTION_THROTTLE_MS = 2000;
-let lastConnectionAttempt = 0;
-
+/** Each hook owns its socket so separate chats cannot replace or receive each other's connection. */
 export function useWebSocket({
   url,
   onMessage,
@@ -45,349 +36,165 @@ export function useWebSocket({
   onDisconnect,
   onError,
 }: UseWebSocketOptions): UseWebSocketReturn {
-  const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>(globalConnectionStatus);
+  const [connectionStatus, setConnectionStatus] = useState<UseWebSocketReturn['connectionStatus']>('disconnected');
   const [lastMessage, setLastMessage] = useState<WebSocketMessage | null>(null);
-  const isMountedRef = useRef(true);
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heartbeatIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const heartbeatTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptsRef = useRef(0);
-  const maxReconnectAttempts = 5;
-  const heartbeatIntervalRef = useRef<NodeJS.Timeout | null>(null);
-  const heartbeatTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const urlRef = useRef(url); // Store the URL for reconnection
+  const callbacksRef = useRef({ onMessage, onConnect, onDisconnect, onError });
   const connectRef = useRef<() => void>(() => {});
+  const mountedRef = useRef(false);
+  const manuallyClosedRef = useRef(false);
 
-  const scheduleReconnect = useCallback(() => {
-    if (reconnectTimeoutRef.current || reconnectAttemptsRef.current >= maxReconnectAttempts) {
-      if (reconnectAttemptsRef.current >= maxReconnectAttempts) {
-        console.warn('WebSocket: max reconnect attempts reached; staying on HTTP fallback.');
-        globalConnectionStatus = 'error';
-        if (isMountedRef.current) {
-          setConnectionStatus('error');
-        }
-      }
-      return;
-    }
-
-    reconnectAttemptsRef.current++;
-    const reconnectDelay = Math.min(1000 * 1.5 ** reconnectAttemptsRef.current, 20000);
-    console.log(`Attempting to reconnect in ${reconnectDelay}ms (attempt ${reconnectAttemptsRef.current}/${maxReconnectAttempts})`);
-
-    reconnectTimeoutRef.current = setTimeout(() => {
-      reconnectTimeoutRef.current = null;
-      if (isMountedRef.current && globalConnectionStatus !== 'connected') {
-        connectRef.current();
-      }
-    }, reconnectDelay);
-  }, [maxReconnectAttempts]);
-
-  // Update URL ref when URL changes
   useEffect(() => {
-    urlRef.current = url;
-  }, [url]);
-
-  // Register handlers globally
-  useEffect(() => {
-    if (onMessage) globalMessageHandlers.add(onMessage);
-    if (onConnect) globalConnectHandlers.add(onConnect);
-    if (onDisconnect) globalDisconnectHandlers.add(onDisconnect);
-    if (onError) globalErrorHandlers.add(onError);
-
-    return () => {
-      if (onMessage) globalMessageHandlers.delete(onMessage);
-      if (onConnect) globalConnectHandlers.delete(onConnect);
-      if (onDisconnect) globalDisconnectHandlers.delete(onDisconnect);
-      if (onError) globalErrorHandlers.delete(onError);
-    };
+    callbacksRef.current = { onMessage, onConnect, onDisconnect, onError };
   }, [onMessage, onConnect, onDisconnect, onError]);
 
-  // Heartbeat mechanism to detect broken connections
-  const startHeartbeat = useCallback(() => {
-    if (heartbeatIntervalRef.current) {
-      clearInterval(heartbeatIntervalRef.current);
-    }
-    
-    if (heartbeatTimeoutRef.current) {
-      clearTimeout(heartbeatTimeoutRef.current);
-    }
-
-    // Send heartbeat every 25 seconds (reduced from 30)
-    heartbeatIntervalRef.current = setInterval(() => {
-      if (globalWebSocket?.readyState === WebSocket.OPEN) {
-        try {
-          globalWebSocket.send(JSON.stringify({ type: 'ping' }));
-          
-          // Set timeout to detect if pong is not received
-          heartbeatTimeoutRef.current = setTimeout(() => {
-            console.warn('Heartbeat timeout - connection may be broken, attempting to reconnect...');
-            if (globalWebSocket) {
-              globalWebSocket.close(1000, 'Heartbeat timeout');
-            }
-          }, 8000); // Reduced timeout to 8 seconds
-        } catch (error) {
-          console.error('Failed to send heartbeat:', error);
-        }
-      }
-    }, 25000); // 25 seconds
+  const clearTimers = useCallback(() => {
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
+    if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
+    reconnectTimerRef.current = null;
+    heartbeatIntervalRef.current = null;
+    heartbeatTimeoutRef.current = null;
   }, []);
 
-  const stopHeartbeat = useCallback(() => {
-    if (heartbeatIntervalRef.current) {
-      clearInterval(heartbeatIntervalRef.current);
-      heartbeatIntervalRef.current = null;
-    }
-    
-    if (heartbeatTimeoutRef.current) {
-      clearTimeout(heartbeatTimeoutRef.current);
-      heartbeatTimeoutRef.current = null;
-    }
-  }, []);
+  const disconnect = useCallback(() => {
+    manuallyClosedRef.current = true;
+    reconnectAttemptsRef.current = 0;
+    clearTimers();
+    const socket = socketRef.current;
+    socketRef.current = null;
+    if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, 'Disconnected by user');
+    if (mountedRef.current) setConnectionStatus('disconnected');
+  }, [clearTimers]);
 
   const connect = useCallback(() => {
-    // Clear any pending reconnection attempt
-    if (reconnectTimeoutRef.current) {
-      clearTimeout(reconnectTimeoutRef.current);
-      reconnectTimeoutRef.current = null;
-    }
-
-    // Throttle connection attempts
-    const now = Date.now();
-    if (now - lastConnectionAttempt < CONNECTION_THROTTLE_MS) {
-      console.log('Connection attempt throttled, waiting...');
-      return;
-    }
-    lastConnectionAttempt = now;
-
-    const nextUrl = urlRef.current?.trim();
-
-    if (!nextUrl) {
-      console.log('No WebSocket URL provided, skipping connection');
-      globalConnectionStatus = 'disconnected';
+    const target = url.trim();
+    if (!target || !mountedRef.current) {
       setConnectionStatus('disconnected');
       return;
     }
+    manuallyClosedRef.current = false;
+    const existing = socketRef.current;
+    if (existing && (existing.readyState === WebSocket.CONNECTING || existing.readyState === WebSocket.OPEN)) return;
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
 
-    if (globalWebSocket && globalWebSocketUrl && globalWebSocketUrl !== nextUrl) {
-      console.log('WebSocket URL changed, resetting global connection:', globalWebSocketUrl, '->', nextUrl);
-      globalWebSocket.close(1000, 'Switching WebSocket URL');
-      globalWebSocket = null;
-      globalWebSocketUrl = null;
-      stopHeartbeat();
-    }
-
-    // Check if already connected or connecting
-    if (globalWebSocket && (globalWebSocket.readyState === WebSocket.OPEN || globalWebSocket.readyState === WebSocket.CONNECTING)) {
-      console.log('Using existing global WebSocket connection, state:', globalWebSocket.readyState);
-      setConnectionStatus(globalConnectionStatus);
-      if (globalWebSocket.readyState === WebSocket.OPEN) {
-        globalConnectHandlers.forEach(handler => handler());
-      }
-      return;
-    }
-
-    // Clear any pending connection attempt
-    if (connectionAttemptRef) {
-      clearTimeout(connectionAttemptRef);
-      connectionAttemptRef = null;
-    }
-
+    clearTimers();
+    setConnectionStatus('connecting');
     try {
-      const wsUrl = nextUrl;
-      console.log('Creating new global WebSocket connection to:', wsUrl);
-      globalConnectionStatus = 'connecting';
-      setConnectionStatus('connecting');
-      globalWebSocketUrl = wsUrl;
-      
-      globalWebSocket = new WebSocket(wsUrl);
-      
-      globalWebSocket.onopen = () => {
-        console.log('WebSocket connected successfully to:', urlRef.current);
-        globalConnectionStatus = 'connected';
-        reconnectAttemptsRef.current = 0; // Reset reconnect attempts on successful connection
-        if (isMountedRef.current) {
-          setConnectionStatus('connected');
-        }
-        globalConnectHandlers.forEach(handler => {
+      const socketUrl = new URL(target);
+      let token: string | null = null;
+      try {
+        token = window.localStorage.getItem('access_token') || window.localStorage.getItem('token');
+      } catch {
+        // Cookie-authenticated websocket deployments can still connect when storage is unavailable.
+      }
+      if (token) socketUrl.searchParams.set('token', token);
+
+      const socket = new WebSocket(socketUrl.toString());
+      socketRef.current = socket;
+
+      socket.onopen = () => {
+        if (socketRef.current !== socket) return;
+        reconnectAttemptsRef.current = 0;
+        setConnectionStatus('connected');
+        callbacksRef.current.onConnect?.();
+        heartbeatIntervalRef.current = setInterval(() => {
+          if (socket.readyState !== WebSocket.OPEN) return;
           try {
-            handler();
-          } catch (error) {
-            console.error('Error in connect handler:', error);
+            socket.send(JSON.stringify({ type: 'ping' }));
+            if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
+            heartbeatTimeoutRef.current = setTimeout(() => socket.close(4000, 'Heartbeat timeout'), HEARTBEAT_TIMEOUT_MS);
+          } catch {
+            socket.close(4000, 'Heartbeat failed');
           }
-        });
-        
-        // Start heartbeat for connection health monitoring
-        startHeartbeat();
+        }, HEARTBEAT_INTERVAL_MS);
       };
 
-      globalWebSocket.onmessage = (event) => {
+      socket.onmessage = (event) => {
+        if (socketRef.current !== socket) return;
         try {
-          const message = JSON.parse(event.data);
-          console.log('Received message:', message);
-          
-          // Handle pong messages for heartbeat
+          const message = JSON.parse(String(event.data)) as WebSocketMessage;
           if (message.type === 'pong') {
-            console.log('Heartbeat pong received - connection is alive');
-            if (heartbeatTimeoutRef.current) {
-              clearTimeout(heartbeatTimeoutRef.current);
-              heartbeatTimeoutRef.current = null;
-            }
+            if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
+            heartbeatTimeoutRef.current = null;
             return;
           }
-          
-          if (isMountedRef.current) {
-            setLastMessage(message);
-          }
-          
-          globalMessageHandlers.forEach(handler => {
-            try {
-              handler(message);
-            } catch (error) {
-              console.error('Error in message handler:', error);
-            }
-          });
-        } catch (error) {
-          console.error('Failed to parse WebSocket message:', error);
+          setLastMessage(message);
+          callbacksRef.current.onMessage?.(message);
+        } catch {
+          // Ignore malformed frames; the socket remains usable for subsequent messages.
         }
       };
 
-      globalWebSocket.onclose = (event) => {
-        console.log('WebSocket disconnected:', event.code, event.reason, 'url:', wsUrl);
-        stopHeartbeat();
-        globalConnectionStatus = 'disconnected';
-        globalWebSocket = null;
-        globalWebSocketUrl = null;
-        
-        if (isMountedRef.current) {
+      socket.onerror = (event) => {
+        if (socketRef.current !== socket) return;
+        setConnectionStatus('error');
+        callbacksRef.current.onError?.(event);
+      };
+
+      socket.onclose = () => {
+        if (socketRef.current !== socket) return;
+        socketRef.current = null;
+        clearTimers();
+        callbacksRef.current.onDisconnect?.();
+        if (!mountedRef.current || manuallyClosedRef.current) {
           setConnectionStatus('disconnected');
+          return;
         }
-        
-        globalDisconnectHandlers.forEach(handler => {
-          try {
-            handler();
-          } catch (error) {
-            console.error('Error in disconnect handler:', error);
-          }
-        });
-
-        // Attempt to reconnect if the connection was closed unexpectedly
-        // Always attempt to reconnect unless explicitly closed with code 1000 (normal closure)
-        if (event.code !== 1000) {
-          scheduleReconnect();
-        }
-      };
-
-      globalWebSocket.onerror = () => {
-        // Browser Event objects don't serialize; avoid console.error (Next.js overlays it).
-        console.warn(
-          `WebSocket unavailable at ${wsUrl}. Restart the backend with Daphne/ASGI (daphne must be in INSTALLED_APPS). Chat can still use HTTP.`
-        );
-        globalConnectionStatus = 'error';
-        stopHeartbeat();
-        
-        if (isMountedRef.current) {
+        if (reconnectAttemptsRef.current >= MAX_RECONNECT_ATTEMPTS) {
           setConnectionStatus('error');
+          return;
         }
-        
-        globalErrorHandlers.forEach(handler => {
-          try {
-            handler(new Event('error'));
-          } catch (handlerError) {
-            console.warn('Error in WebSocket error handler:', handlerError);
-          }
-        });
+        reconnectAttemptsRef.current += 1;
+        setConnectionStatus('disconnected');
+        const delay = Math.min(1_000 * 1.5 ** reconnectAttemptsRef.current, 20_000);
+        reconnectTimerRef.current = setTimeout(() => connectRef.current(), delay);
       };
-
     } catch (error) {
-      globalConnectionStatus = 'error';
-      stopHeartbeat();
       setConnectionStatus('error');
-      console.error('Failed to connect to WebSocket:', error);
-      globalWebSocket = null;
-      globalWebSocketUrl = null;
-      scheduleReconnect();
+      callbacksRef.current.onError?.(new Event('error'));
+      console.warn('Unable to initialize chat WebSocket:', error);
     }
-  }, [scheduleReconnect, startHeartbeat, stopHeartbeat]);
+  }, [clearTimers, url]);
 
   useEffect(() => {
     connectRef.current = connect;
   }, [connect]);
 
-  const disconnect = useCallback(() => {
-    // Clear any pending reconnection attempts
-    if (reconnectTimeoutRef.current) {
-      clearTimeout(reconnectTimeoutRef.current);
-      reconnectTimeoutRef.current = null;
-    }
-    
-    if (connectionAttemptRef) {
-      clearTimeout(connectionAttemptRef);
-      connectionAttemptRef = null;
-    }
-
-    // Stop heartbeat
-    stopHeartbeat();
-
-    // Reset reconnect attempts
-    reconnectAttemptsRef.current = 0;
-
-    if (globalWebSocket) {
-      globalWebSocket.close();
-      globalWebSocket = null;
-    }
-    globalWebSocketUrl = null;
-    globalConnectionStatus = 'disconnected';
-    setConnectionStatus('disconnected');
-  }, [stopHeartbeat]);
+  useEffect(() => {
+    mountedRef.current = true;
+    manuallyClosedRef.current = false;
+    const startupTimer = window.setTimeout(() => {
+      if (mountedRef.current) connectRef.current();
+    }, 0);
+    return () => {
+      window.clearTimeout(startupTimer);
+      mountedRef.current = false;
+      manuallyClosedRef.current = true;
+      clearTimers();
+      const socket = socketRef.current;
+      socketRef.current = null;
+      if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, 'Chat view changed');
+    };
+  }, [clearTimers, connect]);
 
   const sendMessage = useCallback((message: Record<string, unknown>) => {
-    if (globalWebSocket?.readyState === WebSocket.OPEN) {
-      globalWebSocket.send(JSON.stringify(message));
-    } else {
-      console.warn('Global WebSocket is not connected. Message not sent:', message);
-      toast({
-        title: "Connection Error",
-        description: "Unable to send message. Please check your connection.",
-        variant: "destructive",
-      });
-      
-      // Try to reconnect if not connected
-      if (globalConnectionStatus !== 'connecting' && reconnectAttemptsRef.current < maxReconnectAttempts) {
-        connect();
-      }
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(message));
+      return;
     }
-  }, [connect]);
+    toast({
+      title: 'Connection Error',
+      description: 'Unable to send the message yet. Reconnecting now; please try again shortly.',
+      variant: 'destructive',
+    });
+    if (connectionStatus !== 'connecting') connect();
+  }, [connect, connectionStatus]);
 
-  // Single connection attempt on mount
-  useEffect(() => {
-    const timeoutId = setTimeout(() => {
-      const activeUrl = urlRef.current?.trim();
-      const shouldReconnectForUrlChange =
-        !!activeUrl &&
-        globalWebSocketUrl !== null &&
-        globalWebSocketUrl !== activeUrl;
-
-      if (shouldReconnectForUrlChange) {
-        disconnect();
-      }
-
-      if (activeUrl && (globalConnectionStatus === 'disconnected' || shouldReconnectForUrlChange)) {
-        connect();
-      } else {
-        setConnectionStatus(globalConnectionStatus);
-      }
-    }, 100);
-
-    return () => {
-      clearTimeout(timeoutId);
-      isMountedRef.current = false;
-      stopHeartbeat();
-    };
-  }, [connect, disconnect, stopHeartbeat, url]);
-
-  return {
-    sendMessage,
-    connectionStatus,
-    lastMessage,
-    connect,
-    disconnect,
-  };
+  return { sendMessage, connectionStatus, lastMessage, connect, disconnect };
 }

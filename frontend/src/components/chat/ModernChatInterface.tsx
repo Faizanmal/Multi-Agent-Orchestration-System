@@ -1,272 +1,86 @@
-/**
- * Modern Enhanced Chat Interface
- * Chat with animations and effects
- */
+/** Clear, read-only example of the chat experience shown on the public landing page. */
 
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Send, Paperclip, Mic, Bot, User, Sparkles } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { BouncingDots } from '@/components/ui/loading';
+import { motion } from 'framer-motion';
+import { ArrowRight, Bot, User } from 'lucide-react';
+import Link from 'next/link';
 
-interface Message {
-  id: string;
-  content: string;
-  sender: 'user' | 'agent';
-  timestamp: Date;
-  agentName?: string;
-  type?: 'text' | 'typing';
-}
+const exampleMessages = [
+  {
+    id: 'example-user',
+    sender: 'user' as const,
+    content: 'Summarize the latest support trends and suggest what our team should address first.',
+  },
+  {
+    id: 'example-agent',
+    sender: 'agent' as const,
+    content: 'In a live workspace, your agents can review connected sources, summarize the findings, and recommend next steps. This example is a preview; connect your own data after signing in.',
+  },
+];
 
 export function ModernChatInterface() {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: '1',
-      content: 'Hello! I\'m your AI assistant. How can I help you today?',
-      sender: 'agent',
-      timestamp: new Date(),
-      agentName: 'Assistant'
-    }
-  ]);
-  const [input, setInput] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
-
-  const handleSend = async () => {
-    if (!input.trim()) return;
-
-    const userMessage: Message = {
-      id: Date.now().toString(),
-      content: input,
-      sender: 'user',
-      timestamp: new Date()
-    };
-
-    setMessages(prev => [...prev, userMessage]);
-    setInput('');
-    setIsTyping(true);
-
-    // Simulate agent response
-    setTimeout(() => {
-      const agentMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        content: 'I received your message and I\'m processing it. This is a demo response with advanced animations!',
-        sender: 'agent',
-        timestamp: new Date(),
-        agentName: 'AI Assistant'
-      };
-      setMessages(prev => [...prev, agentMessage]);
-      setIsTyping(false);
-    }, 2000);
-  };
-
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  };
-
   return (
-    <div className="flex flex-col h-[600px] rounded-2xl border border-gray-200 dark:border-gray-800 bg-white/50 dark:bg-gray-900/50 backdrop-blur-xl shadow-2xl overflow-hidden">
-      {/* Header */}
-      <motion.div
-        initial={{ y: -20, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        className="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-800 bg-gradient-to-r from-indigo-500/10 to-purple-500/10 backdrop-blur-sm"
-      >
+    <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white/90 shadow-2xl backdrop-blur-xl dark:border-gray-800 dark:bg-gray-900/90">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-gradient-to-r from-indigo-500/10 to-purple-500/10 p-4 dark:border-gray-800">
         <div className="flex items-center gap-3">
-          <motion.div
-            className="relative"
-            animate={{ scale: [1, 1.1, 1] }}
-            transition={{ duration: 2, repeat: Infinity }}
-          >
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center">
-              <Bot className="w-5 h-5 text-white" />
-            </div>
-            <div className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 rounded-full border-2 border-white dark:border-gray-900" />
-          </motion.div>
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-purple-600">
+            <Bot className="h-5 w-5 text-white" aria-hidden="true" />
+          </div>
           <div>
-            <h3 className="font-semibold text-gray-900 dark:text-white">AI Assistant</h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400">Online</p>
+            <h3 className="font-semibold text-gray-900 dark:text-white">Agent workspace</h3>
+            <p className="text-xs text-gray-500 dark:text-gray-400">Example conversation</p>
           </div>
         </div>
-        
-        <motion.div
-          whileHover={{ rotate: 180 }}
-          transition={{ duration: 0.3 }}
-          className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
-        >
-          <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-        </motion.div>
-      </motion.div>
-
-      {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        <AnimatePresence>
-          {messages.map((message, index) => (
-            <motion.div
-              key={message.id}
-              initial={{ opacity: 0, y: 20, scale: 0.9 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.9 }}
-              transition={{ duration: 0.3, delay: index * 0.05 }}
-              className={cn(
-                'flex gap-3',
-                message.sender === 'user' ? 'justify-end' : 'justify-start'
-              )}
-            >
-              {message.sender === 'agent' && (
-                <motion.div
-                  whileHover={{ scale: 1.1 }}
-                  className="flex-shrink-0"
-                >
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center">
-                    <Bot className="w-4 h-4 text-white" />
-                  </div>
-                </motion.div>
-              )}
-
-              <motion.div
-                whileHover={{ scale: 1.02 }}
-                className={cn(
-                  'max-w-[70%] rounded-2xl p-4 shadow-lg',
-                  message.sender === 'user'
-                    ? 'bg-gradient-to-br from-indigo-600 to-purple-600 text-white'
-                    : 'bg-white dark:bg-gray-800 text-gray-900 dark:text-white border border-gray-200 dark:border-gray-700'
-                )}
-              >
-                {message.agentName && (
-                  <p className="text-xs font-medium mb-1 opacity-70">
-                    {message.agentName}
-                  </p>
-                )}
-                <p className="text-sm leading-relaxed whitespace-pre-wrap">
-                  {message.content}
-                </p>
-                <p className={cn(
-                  'text-xs mt-2 opacity-60',
-                  message.sender === 'user' ? 'text-right' : 'text-left'
-                )}>
-                  {message.timestamp.toLocaleTimeString()}
-                </p>
-              </motion.div>
-
-              {message.sender === 'user' && (
-                <motion.div
-                  whileHover={{ scale: 1.1 }}
-                  className="flex-shrink-0"
-                >
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-pink-500 to-orange-500 flex items-center justify-center">
-                    <User className="w-4 h-4 text-white" />
-                  </div>
-                </motion.div>
-              )}
-            </motion.div>
-          ))}
-        </AnimatePresence>
-
-        {/* Typing Indicator */}
-        <AnimatePresence>
-          {isTyping && (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="flex gap-3 items-center"
-            >
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-600 to-purple-600 flex items-center justify-center">
-                <Bot className="w-4 h-4 text-white" />
-              </div>
-              <div className="bg-white dark:bg-gray-800 rounded-2xl p-4 border border-gray-200 dark:border-gray-700">
-                <BouncingDots />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <div ref={messagesEndRef} />
+        <span className="rounded-full border border-indigo-500/20 bg-indigo-500/10 px-3 py-1 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+          Preview · sample content
+        </span>
       </div>
 
-      {/* Input Area */}
-      <motion.div
-        initial={{ y: 20, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        className="p-4 border-t border-gray-200 dark:border-gray-800 bg-white/50 dark:bg-gray-900/50 backdrop-blur-sm"
-      >
-        <div className="flex items-end gap-2">
-          <motion.button
-            whileHover={{ scale: 1.1 }}
-            whileTap={{ scale: 0.9 }}
-            className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+      <div className="space-y-5 p-4 sm:p-6" role="region" aria-label="Sample conversation preview">
+        {exampleMessages.map((message, index) => (
+          <motion.div
+            key={message.id}
+            initial={{ opacity: 0, y: 10 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.3, delay: index * 0.08 }}
+            className={`flex items-start gap-3 ${message.sender === 'user' ? 'justify-end' : 'justify-start'}`}
           >
-            <Paperclip className="w-5 h-5 text-gray-600 dark:text-gray-400" />
-          </motion.button>
-
-          <div className="flex-1 relative">
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyPress={handleKeyPress}
-              placeholder="Type your message..."
-              rows={1}
-              className="w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
-            />
-          </div>
-
-          <motion.button
-            whileHover={{ scale: 1.1 }}
-            whileTap={{ scale: 0.9 }}
-            className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
-          >
-            <Mic className="w-5 h-5 text-gray-600 dark:text-gray-400" />
-          </motion.button>
-
-          <motion.button
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={handleSend}
-            disabled={!input.trim()}
-            className={cn(
-              'p-3 rounded-xl font-semibold transition-all',
-              input.trim()
-                ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-500/50 hover:shadow-xl'
-                : 'bg-gray-200 dark:bg-gray-800 text-gray-400 cursor-not-allowed'
+            {message.sender === 'agent' && (
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-600 to-purple-600">
+                <Bot className="h-4 w-4 text-white" aria-hidden="true" />
+              </div>
             )}
-          >
-            <Send className="w-5 h-5" />
-          </motion.button>
-        </div>
+            <div className={`max-w-[85%] rounded-2xl p-4 sm:max-w-[75%] ${message.sender === 'user'
+              ? 'bg-gradient-to-br from-indigo-600 to-purple-600 text-white'
+              : 'border border-gray-200 bg-gray-50 text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100'}`}>
+              <p className="mb-1 text-xs font-medium opacity-70">
+                {message.sender === 'user' ? 'You' : 'Example agent response'}
+              </p>
+              <p className="text-sm leading-relaxed">{message.content}</p>
+            </div>
+            {message.sender === 'user' && (
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-pink-500 to-orange-500">
+                <User className="h-4 w-4 text-white" aria-hidden="true" />
+              </div>
+            )}
+          </motion.div>
+        ))}
+      </div>
 
-        {/* Quick Actions */}
-        <div className="flex gap-2 mt-3">
-          {['Help', 'Examples', 'Features'].map((action, index) => (
-            <motion.button
-              key={action}
-              whileHover={{ scale: 1.05, y: -2 }}
-              whileTap={{ scale: 0.95 }}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: index * 0.1 }}
-              className="px-3 py-1 text-xs font-medium rounded-full bg-gradient-to-r from-indigo-500/10 to-purple-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 hover:border-indigo-500/40 transition-colors"
-            >
-              {action}
-            </motion.button>
-          ))}
-        </div>
-      </motion.div>
+      <div className="border-t border-gray-200 bg-gray-50/80 p-4 dark:border-gray-800 dark:bg-gray-950/40 sm:p-5">
+        <p className="mb-3 text-sm text-gray-600 dark:text-gray-300">
+          Create an account to start a live conversation with your agents.
+        </p>
+        <Link
+          href="/register"
+          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/20 transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+        >
+          Create your workspace
+          <ArrowRight className="h-4 w-4" aria-hidden="true" />
+        </Link>
+      </div>
     </div>
   );
 }

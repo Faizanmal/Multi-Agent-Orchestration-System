@@ -49,6 +49,7 @@ import {
   Cell,
 } from 'recharts';
 import { cn } from '@/lib/utils';
+import { downloadCsv } from '@/lib/csv';
 import {
   getAnalyticsDashboard,
   getSystemPerformance,
@@ -384,6 +385,23 @@ export default function AnalyticsPage() {
         100
       : 0;
 
+  const exportAnalytics = () => {
+    const rows: Array<Array<string | number>> = [
+      ...statsCards.map((card) => ['Summary', card.title, card.value, `${card.change} · ${card.description}`, timeRange]),
+      ...performanceData.map((point) => ['Performance', point.name, point.requests, `Latency: ${point.latency}ms; errors: ${point.errors}`, timeRange]),
+      ...costData.flatMap((point) => Object.entries(point)
+        .filter(([provider]) => provider !== 'name')
+        .map(([provider, cost]) => ['Cost', provider, Number(cost), point.name, timeRange])),
+      ...agentPerformanceData.map((agent) => ['Agent', agent.name, agent.tasks, `Success rate: ${agent.success}%`, timeRange]),
+      ...insights.map((insight) => ['Insight', insight.title, insight.impact, insight.description, timeRange]),
+    ];
+    downloadCsv(
+      `analytics-${timeRange}-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Section', 'Name', 'Value', 'Details', 'Time range'],
+      rows,
+    );
+  };
+
   return (
     <AppLayout>
       <motion.div
@@ -419,7 +437,7 @@ export default function AnalyticsPage() {
               <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
               Refresh
             </Button>
-            <Button variant="outline" className="gap-2">
+            <Button variant="outline" className="gap-2" onClick={exportAnalytics} disabled={loading}>
               <Download className="h-4 w-4" />
               Export
             </Button>

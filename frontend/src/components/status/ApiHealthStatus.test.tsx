@@ -52,7 +52,7 @@ describe('ApiHealthStatus', () => {
     render(<ApiHealthStatus />);
     expect(screen.getByText('Offline')).toBeInTheDocument();
     expect(screen.getByText('Unable to connect to backend')).toBeInTheDocument();
-    expect(screen.getByText('Error: Network error')).toBeInTheDocument();
+    expect(screen.getByText('Network error')).toBeInTheDocument();
   });
 
   it('calls refetch on button click', () => {

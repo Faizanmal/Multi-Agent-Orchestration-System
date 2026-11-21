@@ -2,12 +2,12 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.conf import settings
-from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -15,7 +15,7 @@ from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import (
@@ -26,6 +26,7 @@ from .models import (
     PerformanceMetric,
     Session,
     Task,
+    TaskPriority,
     TaskStatus,
     WorkflowTemplate,
 )
@@ -34,6 +35,7 @@ from .serializers import (
     AgentSerializer,
     MessageSerializer,
     PerformanceMetricSerializer,
+    SessionCreateSerializer,
     SessionSerializer,
     TaskSerializer,
 )
@@ -44,9 +46,8 @@ from .services.groq_service import GroqService
 from .services.multimodal_processor import MultiModalProcessor
 from .services.performance_tracker import PerformanceTracker
 from .services.workflow_engine import WorkflowEngine
+from .tasks import execute_agent_task
 
-# Get the custom user model
-User = get_user_model()
 logger = logging.getLogger(__name__)
 
 TRANSIENT_ERROR_MARKERS = (
@@ -106,7 +107,7 @@ def _run_coordinator_with_auto_retry(
 
 class AgentViewSet(viewsets.ModelViewSet):
     serializer_class = AgentSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
     # Use standard 'pk' lookup_field (model's primary key is UUID 'id') and map URL kwarg 'id'
     lookup_field = "pk"
     lookup_url_kwarg = "id"
@@ -114,8 +115,6 @@ class AgentViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if self.request.user.is_anonymous:
             return Agent.objects.none()
-        if settings.DEBUG:
-            return Agent.objects.all()
         return Agent.objects.filter(owner=self.request.user)
 
     def get_object(self):
@@ -148,166 +147,63 @@ class AgentViewSet(viewsets.ModelViewSet):
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
         serializer = self.get_serializer(instance)
-        if settings.DEBUG:
-            data = serializer.data
-            data["_diagnostic"] = {
-                "id": str(instance.id),
-                "status": instance.status,
-                "owner": getattr(instance.owner, "id", None),
-            }
-            return Response(data)
         return Response(serializer.data)
 
     def perform_create(self, serializer):
-        if not settings.DEBUG and self.request.user.is_authenticated:
-            serializer.save(owner=self.request.user)
-        else:
-            # For development without auth, use first user or create default user
-            # Note: CustomUser uses email as USERNAME_FIELD
-            default_user, _ = User.objects.get_or_create(
-                email="default@example.com",
-                defaults={
-                    "username": "default_user",
-                    "first_name": "Default",
-                    "last_name": "User",
-                },
-            )
-            serializer.save(owner=default_user)
+        serializer.save(owner=self.request.user)
 
     @action(detail=True, methods=["post"])
-    def activate(self, request, pk=None, **kwargs):
+    def activate(self, request, id=None):
         agent = self.get_object()
-        agent.status = AgentStatus.ACTIVE
-        agent.save()
-
-        # Notify via WebSocket
-        channel_layer = get_channel_layer()
-        user_id = request.user.id if request.user.is_authenticated else "default"
-        async_to_sync(channel_layer.group_send)(
-            f"user_{user_id}",
-            {
-                "type": "agent_status_update",
-                "agent_id": str(agent.id),
-                "status": agent.status,
-            },
-        )
-
-        return Response({"status": "Agent activated"})
+        agent.is_active = True
+        if agent.status in (AgentStatus.OFFLINE, AgentStatus.ERROR):
+            agent.status = AgentStatus.IDLE
+        agent.save(update_fields=["is_active", "status", "updated_at"])
+        return Response(self.get_serializer(agent).data)
 
     @action(detail=True, methods=["post"])
-    def deactivate(self, request, pk=None, **kwargs):
+    def deactivate(self, request, id=None):
         agent = self.get_object()
-        agent.status = AgentStatus.IDLE
-        agent.save()
-
-        return Response({"status": "Agent deactivated"})
-
-    @action(detail=True, methods=["get"])
-    def performance(self, request, pk=None, **kwargs):
-        agent = self.get_object()
-        metrics = PerformanceMetric.objects.filter(agent=agent).order_by("-timestamp")[
-            :100
-        ]
-        serializer = PerformanceMetricSerializer(metrics, many=True)
-        return Response(serializer.data)
-
-    @action(detail=False, methods=["get"], url_path="raw/(?P<agent_id>[^/.]+)")
-    def raw_lookup(self, request, agent_id=None):
-        """Direct lookup bypassing get_object for debugging purposes."""
-        info = {"requested_id": agent_id}
-        try:
-            exists = Agent.objects.filter(id=agent_id).exists()
-            info["exists"] = exists
-            if exists:
-                agent = Agent.objects.get(id=agent_id)
-                info["name"] = agent.name
-                info["status"] = agent.status
-                return Response(info)
-            return Response(info, status=404)
-        except Exception as e:  # noqa: BLE001
-            info["error"] = str(e)
-            return Response(info, status=500)
+        agent.is_active = False
+        agent.status = AgentStatus.OFFLINE
+        agent.save(update_fields=["is_active", "status", "updated_at"])
+        return Response(self.get_serializer(agent).data)
 
 
 class SessionViewSet(viewsets.ModelViewSet):
-    serializer_class = SessionSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
+    lookup_field = "pk"
 
     def get_queryset(self):
         if self.request.user.is_anonymous:
             return Session.objects.none()
-        if settings.DEBUG:
-            return Session.objects.all().prefetch_related("agents")
         return Session.objects.filter(user=self.request.user).prefetch_related("agents")
 
-    def perform_create(self, serializer):
-        # Always ensure we have a valid user
-        if self.request.user.is_authenticated:
-            user = self.request.user
-            print(f"DEBUG: Using authenticated user: {user.email} (ID: {user.pk})")
-        else:
-            # For development without auth, use first user or create default user
-            # Note: CustomUser uses email as USERNAME_FIELD
-            user, created = User.objects.get_or_create(
-                email="default@example.com",
-                defaults={
-                    "username": "default_user",
-                    "first_name": "Default",
-                    "last_name": "User",
-                },
-            )
-            print(
-                f"DEBUG: Using default user: {user.email} (ID: {user.pk}, Created: {created})"
-            )
+    def get_serializer_class(self):
+        if self.action == "create":
+            return SessionCreateSerializer
+        return SessionSerializer
 
-        # Verify user exists and has valid ID
-        if not user or not user.pk:
-            print(f"ERROR: Invalid user - user={user}, pk={user.pk if user else None}")
-            raise ValidationError(
-                {"user": "Valid user is required to create a session"}
-            )
-
-        print(f"DEBUG: About to save session with user_id={user.pk}")
-        try:
-            session = serializer.save(user=user)
-            print(f"DEBUG: Session created successfully: {session.id}")
-        except Exception as e:
-            print(f"ERROR: Failed to save session: {e}")
-            import traceback
-
-            traceback.print_exc()
-            raise
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        session = serializer.save(user=request.user)
+        return Response(SessionSerializer(session).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def add_agent(self, request, pk=None):
         session = self.get_object()
         agent_id = request.data.get("agent_id")
-
+        if not agent_id:
+            raise ValidationError({"agent_id": "This field is required."})
         try:
-            if settings.DEBUG:
-                agent = Agent.objects.get(id=agent_id)
-            else:
-                agent = Agent.objects.get(id=agent_id, owner=request.user)
-            session.agents.add(agent)
-            return Response({"status": "Agent added to session"})
-        except Agent.DoesNotExist:
+            agent = Agent.objects.get(id=agent_id, owner=request.user)
+        except (Agent.DoesNotExist, ValueError):
             return Response(
                 {"error": "Agent not found"}, status=status.HTTP_404_NOT_FOUND
             )
-
-    def destroy(self, request, *args, **kwargs):
-        session = self.get_object()
-        session_id = str(session.id)
-        self.perform_destroy(session)
-        channel_layer = get_channel_layer()
-        async_to_sync(channel_layer.group_send)(
-            f"session_{session_id}",
-            {
-                "type": "session_deleted",
-                "session_id": session_id,
-            },
-        )
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        session.agents.add(agent)
+        return Response(SessionSerializer(session).data)
 
     @action(detail=True, methods=["post"])
     def send_message(self, request, pk=None):
@@ -316,31 +212,15 @@ class SessionViewSet(viewsets.ModelViewSet):
         message_type = request.data.get("type", "text")
         run_id = str(uuid.uuid4())
         started_at = timezone.now()
-
         if not content or not str(content).strip():
             raise ValidationError({"content": "Message content is required."})
 
-        # Get user for message
-        user = request.user if request.user.is_authenticated else None
-        if not user and settings.DEBUG:
-            # Note: CustomUser uses email as USERNAME_FIELD
-            user, _ = User.objects.get_or_create(
-                email="default@example.com",
-                defaults={
-                    "username": "default_user",
-                    "first_name": "Default",
-                    "last_name": "User",
-                },
-            )
-
-        # Create message
         request_metadata = request.data.get("metadata", {})
         if not isinstance(request_metadata, dict):
             request_metadata = {"raw": request_metadata}
-
         message = Message.objects.create(
             session=session,
-            sender=user,
+            sender=request.user,
             content=content,
             message_type=message_type,
             metadata={
@@ -354,34 +234,32 @@ class SessionViewSet(viewsets.ModelViewSet):
             },
         )
 
-        # Process message with agents
-        coordinator = AgentCoordinator(session)
         try:
             result, attempts_used, auto_retried = _run_coordinator_with_auto_retry(
-                coordinator=coordinator,
+                coordinator=AgentCoordinator(session),
                 message=message,
                 max_retries=1,
                 backoff_seconds=0.75,
             )
             completed_at = timezone.now()
-            processing_ms = int((completed_at - started_at).total_seconds() * 1000)
             message.metadata["processing"] = {
                 "run_id": run_id,
                 "status": "completed",
                 "source": "session_send_message",
                 "started_at": started_at.isoformat(),
                 "completed_at": completed_at.isoformat(),
-                "processing_ms": processing_ms,
+                "processing_ms": int(
+                    (completed_at - started_at).total_seconds() * 1000
+                ),
                 "routing": result.get("routing", "unknown"),
                 "tasks_created": result.get("tasks_created", 0),
                 "agents_involved": result.get("agents_involved", []),
                 "attempts_used": attempts_used,
                 "auto_retried": auto_retried,
             }
-            message.save(update_fields=["metadata"])
         except Exception as exc:
             completed_at = timezone.now()
-            processing_ms = int((completed_at - started_at).total_seconds() * 1000)
+            transient = _is_transient_coordinator_error(exc)
             logger.exception(
                 "Message processing failed run_id=%s session_id=%s message_id=%s",
                 run_id,
@@ -394,22 +272,22 @@ class SessionViewSet(viewsets.ModelViewSet):
                 "source": "session_send_message",
                 "started_at": started_at.isoformat(),
                 "completed_at": completed_at.isoformat(),
-                "processing_ms": processing_ms,
+                "processing_ms": int(
+                    (completed_at - started_at).total_seconds() * 1000
+                ),
                 "error_code": (
                     "COORDINATOR_EXECUTION_FAILED_TRANSIENT"
-                    if _is_transient_coordinator_error(exc)
+                    if transient
                     else "COORDINATOR_EXECUTION_FAILED"
                 ),
                 "error_message": str(exc)[:300],
-                "attempts_used": 2 if _is_transient_coordinator_error(exc) else 1,
-                "auto_retried": _is_transient_coordinator_error(exc),
+                "attempts_used": 2 if transient else 1,
+                "auto_retried": transient,
             }
-            message.save(update_fields=["metadata"])
-
-        serializer = MessageSerializer(message)
+        message.save(update_fields=["metadata"])
         return Response(
             {
-                **serializer.data,
+                **MessageSerializer(message).data,
                 "processing": message.metadata.get("processing", {}),
             }
         )
@@ -417,9 +295,22 @@ class SessionViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def messages(self, request, pk=None):
         session = self.get_object()
-        messages = session.messages.all().order_by("created_at")
-        serializer = MessageSerializer(messages, many=True)
+        serializer = MessageSerializer(
+            session.messages.all().order_by("created_at"), many=True
+        )
         return Response(serializer.data)
+
+    def destroy(self, request, *args, **kwargs):
+        session = self.get_object()
+        session_id = str(session.id)
+        self.perform_destroy(session)
+        channel_layer = get_channel_layer()
+        if channel_layer is not None:
+            async_to_sync(channel_layer.group_send)(
+                f"session_{session_id}",
+                {"type": "session_deleted", "session_id": session_id},
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class TaskViewSet(viewsets.ModelViewSet):
@@ -430,29 +321,102 @@ class TaskViewSet(viewsets.ModelViewSet):
         if self.request.user.is_anonymous:
             return Task.objects.none()
         return Task.objects.filter(session__user=self.request.user).select_related(
-            "session", "agent"
+            "session", "assigned_agent"
         )
+
+    def perform_create(self, serializer):
+        session = serializer.validated_data.get("session")
+        if session is None:
+            session = Session.objects.filter(
+                user=self.request.user, is_active=True, name="Task Board"
+            ).first()
+        if session is None:
+            session = Session.objects.create(name="Task Board", user=self.request.user)
+        serializer.save(created_by=self.request.user, session=session)
+
+    def perform_update(self, serializer):
+        task = serializer.instance
+        next_status = serializer.validated_data.get("status", task.status)
+        now = timezone.now()
+        lifecycle = {}
+
+        if next_status != task.status and next_status == TaskStatus.IN_PROGRESS:
+            was_terminal = task.status in {
+                TaskStatus.COMPLETED,
+                TaskStatus.FAILED,
+                TaskStatus.CANCELLED,
+            }
+            lifecycle.update(
+                started_at=(
+                    now if was_terminal or not task.started_at else task.started_at
+                ),
+                completed_at=None,
+                actual_duration=None,
+            )
+        elif next_status != task.status and next_status in {
+            TaskStatus.COMPLETED,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+        }:
+            started_at = task.started_at or now
+            lifecycle.update(
+                started_at=started_at,
+                completed_at=now,
+                actual_duration=max(0, int((now - started_at).total_seconds())),
+            )
+        elif next_status != task.status and next_status == TaskStatus.PENDING:
+            lifecycle.update(started_at=None, completed_at=None, actual_duration=None)
+
+        serializer.save(**lifecycle)
 
     @action(detail=True, methods=["post"])
     def execute(self, request, pk=None):
-        task = self.get_object()
+        initial_task = self.get_object()
+        queue_error = False
 
-        if task.status != TaskStatus.PENDING:
+        with transaction.atomic():
+            task = get_object_or_404(
+                self.get_queryset().select_for_update(), pk=initial_task.pk
+            )
+            if task.status != TaskStatus.PENDING:
+                return Response(
+                    {"error": "Task is not in pending state"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not task.assigned_agent_id:
+                return Response(
+                    {"error": "Assign an agent before executing this task."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            task.status = TaskStatus.IN_PROGRESS
+            task.started_at = timezone.now()
+            task.completed_at = None
+            task.actual_duration = None
+            task.save(
+                update_fields=[
+                    "status",
+                    "started_at",
+                    "completed_at",
+                    "actual_duration",
+                ]
+            )
+            try:
+                execute_agent_task.delay(str(task.id))
+            except Exception:
+                logger.exception("Could not queue task %s", task.id)
+                task.status = TaskStatus.PENDING
+                task.started_at = None
+                task.save(update_fields=["status", "started_at"])
+                queue_error = True
+
+        if queue_error:
             return Response(
-                {"error": "Task is not in pending state"},
-                status=status.HTTP_400_BAD_REQUEST,
+                {"error": "Task queue is unavailable. Please try again shortly."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        task.status = TaskStatus.IN_PROGRESS
-        task.started_at = datetime.now(timezone.utc)
-        task.save()
-
-        # Execute task asynchronously
-        coordinator = AgentCoordinator(task.session)
-        coordinator.execute_task(task)
-
-        serializer = self.get_serializer(task)
-        return Response(serializer.data)
+        return Response(self.get_serializer(task).data, status=status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
@@ -469,25 +433,23 @@ class TaskViewSet(viewsets.ModelViewSet):
             )
 
         task.status = TaskStatus.CANCELLED
-        task.save()
+        task.started_at = task.started_at or timezone.now()
+        task.completed_at = timezone.now()
+        task.actual_duration = max(
+            0, int((task.completed_at - task.started_at).total_seconds())
+        )
+        task.save(
+            update_fields=["status", "started_at", "completed_at", "actual_duration"]
+        )
 
         return Response({"status": "Task cancelled"})
 
 
 class MessageViewSet(viewsets.ModelViewSet):
     serializer_class = MessageSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def get_queryset(self):
-        if self.request.user.is_anonymous:
-            return Message.objects.none()
-        if settings.DEBUG:
-            # In debug mode, allow filtering by session parameter
-            session_id = self.request.query_params.get("session")
-            qs = Message.objects.select_related("session", "sender")
-            if session_id:
-                return qs.filter(session_id=session_id)
-            return qs.all()
         return Message.objects.filter(session__user=self.request.user).select_related(
             "session", "sender"
         )
@@ -513,74 +475,33 @@ class MessageViewSet(viewsets.ModelViewSet):
             raise ValidationError({"session_id": "This field is required."})
 
         try:
-            if settings.DEBUG:
-                session = Session.objects.get(id=session_id)
-                # Use default user in debug mode
-                # Note: CustomUser uses email as USERNAME_FIELD
-                default_user, _ = User.objects.get_or_create(
-                    email="default@example.com",
-                    defaults={
-                        "username": "default_user",
-                        "first_name": "Default",
-                        "last_name": "User",
-                    },
-                )
-                message = serializer.save(session=session, sender=default_user)
-
-                # Ensure the selected agent is linked to this session
-                agent_id = self.request.data.get("agent_id") or (
-                    self.request.data.get("metadata") or {}
-                ).get("agent_id")
-                if agent_id:
-                    try:
-                        agent = Agent.objects.get(id=agent_id)
-                        session.agents.add(agent)
-                    except Agent.DoesNotExist:
-                        pass
-
-                # Attach integration sub-agents for connected services
-                from api_integrations.models import APIIntegration
-                from api_integrations.services import ensure_integration_agents
-
-                integ_qs = APIIntegration.objects.filter(status="active")
-                if getattr(self.request.user, "is_authenticated", False):
-                    integ_qs = integ_qs.filter(created_by=self.request.user)
-                for integ in integ_qs[:10]:
-                    for sub_agent in ensure_integration_agents(integ):
-                        session.agents.add(sub_agent)
-
-                # Process message with agent response in debug mode
-                self.agent_response = self.process_with_agent(message)
-
-            else:
-                session = Session.objects.get(id=session_id, user=self.request.user)
-                message = serializer.save(session=session, sender=self.request.user)
-
-                agent_id = self.request.data.get("agent_id") or (
-                    self.request.data.get("metadata") or {}
-                ).get("agent_id")
-                if agent_id:
-                    try:
-                        agent = Agent.objects.get(id=agent_id, owner=self.request.user)
-                        session.agents.add(agent)
-                    except Agent.DoesNotExist:
-                        pass
-
-                # Attach integration sub-agents for this user's connected services
-                from api_integrations.models import APIIntegration
-                from api_integrations.services import ensure_integration_agents
-
-                for integ in APIIntegration.objects.filter(
-                    status="active", created_by=self.request.user
-                )[:10]:
-                    for sub_agent in ensure_integration_agents(integ):
-                        session.agents.add(sub_agent)
-
-                # Process message with agent response
-                self.agent_response = self.process_with_agent(message)
-
+            session = Session.objects.get(id=session_id, user=self.request.user)
         except Session.DoesNotExist:
             raise ValidationError({"session_id": "Invalid session ID."})
+
+        message = serializer.save(session=session, sender=self.request.user)
+
+        metadata = self.request.data.get("metadata") or {}
+        agent_id = self.request.data.get("agent_id") or (
+            metadata.get("agent_id") if isinstance(metadata, dict) else None
+        )
+        if agent_id:
+            try:
+                agent = Agent.objects.get(id=agent_id, owner=self.request.user)
+                session.agents.add(agent)
+            except Agent.DoesNotExist:
+                raise ValidationError({"agent_id": "Agent not found."})
+
+        from api_integrations.models import APIIntegration
+        from api_integrations.services import ensure_integration_agents
+
+        for integration in APIIntegration.objects.filter(
+            status="active", created_by=self.request.user
+        )[:10]:
+            for sub_agent in ensure_integration_agents(integration):
+                session.agents.add(sub_agent)
+
+        self.agent_response = self.process_with_agent(message)
 
     def process_with_agent(self, user_message):
         """Process user message and generate agent response"""
@@ -977,23 +898,16 @@ class MessageViewSet(viewsets.ModelViewSet):
 
 class PerformanceViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = PerformanceMetricSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def get_queryset(self):
-        if self.request.user.is_anonymous:
-            return PerformanceMetric.objects.none()
-        if settings.DEBUG:
-            return PerformanceMetric.objects.all()
         return PerformanceMetric.objects.filter(agent__owner=self.request.user)
 
     @action(detail=False, methods=["get"], url_path="agent/(?P<agent_id>[^/.]+)")
     def agent_performance(self, request, agent_id=None):
         """Get performance metrics for a specific agent"""
         try:
-            if settings.DEBUG:
-                agent = Agent.objects.get(id=agent_id)
-            else:
-                agent = Agent.objects.get(id=agent_id, owner=request.user)
+            agent = Agent.objects.get(id=agent_id, owner=request.user)
 
             metrics = PerformanceMetric.objects.filter(agent=agent).order_by(
                 "-timestamp"
@@ -1016,10 +930,7 @@ class PerformanceViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=["get"])
     def real_time_metrics(self, request):
         """Get real-time performance metrics for all user's agents"""
-        if settings.DEBUG:
-            agents = Agent.objects.all()[:20]  # Limit for performance
-        else:
-            agents = Agent.objects.filter(owner=request.user)
+        agents = Agent.objects.filter(owner=request.user)[:20]
 
         metrics_data = []
 
@@ -1149,7 +1060,7 @@ class AgentMemoryViewSet(viewsets.ModelViewSet):
 class SmartAgentViewSet(viewsets.ViewSet):
     """Enhanced agent management with smart selection and performance tracking."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1173,6 +1084,7 @@ class SmartAgentViewSet(viewsets.ViewSet):
                 task_type=task_type,
                 task_description=task_description,
                 requirements=requirements,
+                owner_id=str(request.user.id),
             )
 
             if agent:
@@ -1211,7 +1123,10 @@ class SmartAgentViewSet(viewsets.ViewSet):
 
         try:
             recommendations = self.agent_selector.get_agent_recommendations(
-                task_type=task_type, task_description=task_description, count=count
+                task_type=task_type,
+                task_description=task_description,
+                count=count,
+                owner_id=str(request.user.id),
             )
 
             result = []
@@ -1261,14 +1176,17 @@ class SmartAgentViewSet(viewsets.ViewSet):
             )
 
 
+_workflow_engine = WorkflowEngine()
+
+
 class WorkflowViewSet(viewsets.ViewSet):
     """Advanced workflow automation and management."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.workflow_engine = WorkflowEngine()
+        self.workflow_engine = _workflow_engine
 
     @action(detail=False, methods=["post"])
     def execute_workflow(self, request):
@@ -1284,17 +1202,28 @@ class WorkflowViewSet(viewsets.ViewSet):
             )
 
         try:
-            # Get user ID
-            user_id = (
-                str(request.user.id) if request.user.is_authenticated else "default"
-            )
+            if session_id:
+                try:
+                    session = Session.objects.get(id=session_id, user=request.user)
+                except Session.DoesNotExist:
+                    return Response(
+                        {"error": "Session not found"},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+            else:
+                session = Session.objects.create(
+                    name=f"Workflow run {uuid.uuid4().hex[:8]}", user=request.user
+                )
+
+            execution_definition = dict(workflow_definition)
+            execution_definition["id"] = str(uuid.uuid4())
 
             # Execute workflow asynchronously
             result = async_to_sync(self.workflow_engine.execute_workflow)(
-                workflow_definition=workflow_definition,
+                workflow_definition=execution_definition,
                 input_data=input_data,
-                user_id=user_id,
-                session_id=session_id,
+                user_id=str(request.user.id),
+                session_id=str(session.id),
             )
 
             return Response(result)
@@ -1317,7 +1246,7 @@ class WorkflowViewSet(viewsets.ViewSet):
         try:
             status_data = self.workflow_engine.get_workflow_status(workflow_id)
 
-            if status_data:
+            if status_data and status_data.get("user_id") == str(request.user.id):
                 return Response(status_data)
             else:
                 return Response(
@@ -1340,6 +1269,12 @@ class WorkflowViewSet(viewsets.ViewSet):
             )
 
         try:
+            workflow = self.workflow_engine.get_workflow_status(workflow_id)
+            if not workflow or workflow.get("user_id") != str(request.user.id):
+                return Response(
+                    {"error": "Workflow not found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
             success = self.workflow_engine.cancel_workflow(workflow_id)
 
             if success:
@@ -1397,7 +1332,7 @@ class WorkflowViewSet(viewsets.ViewSet):
 class MultiModalProcessorViewSet(viewsets.ViewSet):
     """Advanced multi-modal processing capabilities."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
     parser_classes = [MultiPartParser, FormParser, JSONParser]  # noqa: RUF012
 
     def __init__(self, **kwargs):
@@ -1418,7 +1353,14 @@ class MultiModalProcessorViewSet(viewsets.ViewSet):
             # Handle file uploads
             for field_name in ["image", "audio", "video", "document"]:
                 if field_name in request.FILES:
-                    input_data[field_name] = request.FILES[field_name]
+                    uploaded_file = request.FILES[field_name]
+                    if uploaded_file.size > settings.MAX_FILE_UPLOAD_SIZE:
+                        max_size_mb = settings.MAX_FILE_UPLOAD_SIZE // (1024 * 1024)
+                        return Response(
+                            {"error": f"File size cannot exceed {max_size_mb}MB"},
+                            status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        )
+                    input_data[field_name] = uploaded_file
 
             if not input_data:
                 return Response(
@@ -1488,7 +1430,7 @@ class MultiModalProcessorViewSet(viewsets.ViewSet):
 class AnalyticsDashboardViewSet(viewsets.ViewSet):
     """Advanced analytics and dashboard data."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1498,13 +1440,13 @@ class AnalyticsDashboardViewSet(viewsets.ViewSet):
     def dashboard_data(self, request):
         """Get comprehensive dashboard analytics."""
         try:
-            user_id = str(request.user.id) if request.user.is_authenticated else None
+            user_id = str(request.user.id)
             time_range = request.query_params.get("time_range", "7d")
             include_predictions = (
                 request.query_params.get("predictions", "true").lower() == "true"
             )
 
-            result = async_to_sync(self.analytics.get_dashboard_data)(
+            result = self.analytics.get_dashboard_data(
                 user_id=user_id,
                 time_range=time_range,
                 include_predictions=include_predictions,
@@ -1524,7 +1466,9 @@ class AnalyticsDashboardViewSet(viewsets.ViewSet):
             days = int(request.query_params.get("days", 7))
 
             performance_data = (
-                self.analytics.performance_tracker.get_system_performance(days=days)
+                self.analytics.performance_tracker.get_system_performance(
+                    days=days, user_id=str(request.user.id)
+                )
             )
 
             return Response(performance_data)
@@ -1542,11 +1486,11 @@ class AnalyticsDashboardViewSet(viewsets.ViewSet):
             days = int(request.query_params.get("days", 30))
             since_date = timezone.now() - timedelta(days=days)
 
-            insights = async_to_sync(self.analytics._generate_insights)(
+            insights = self.analytics._generate_insights(
                 user_id=user_id, since_date=since_date
             )
 
-            recommendations = async_to_sync(self.analytics._get_recommendations)(
+            recommendations = self.analytics._get_recommendations(
                 user_id=user_id, since_date=since_date
             )
 
@@ -1567,7 +1511,7 @@ class AnalyticsDashboardViewSet(viewsets.ViewSet):
 class AutomationViewSet(viewsets.ViewSet):
     """Automated task management and scheduling."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     @action(detail=False, methods=["post"])
     def create_automated_task(self, request):
@@ -1588,20 +1532,15 @@ class AutomationViewSet(viewsets.ViewSet):
             session_id = task_data.get("session_id")
             if session_id:
                 try:
-                    session = Session.objects.get(id=session_id)
+                    session = Session.objects.get(id=session_id, user=request.user)
                 except Session.DoesNotExist:
                     return Response(
                         {"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND
                     )
             else:
                 # Create new session
-                user = (
-                    request.user
-                    if request.user.is_authenticated
-                    else User.objects.get(username="default_user")
-                )
                 session = Session.objects.create(
-                    name=f"Auto Session - {task_data['title']}", user=user
+                    name=f"Auto Session - {task_data['title']}", user=request.user
                 )
 
             # Smart agent selection
@@ -1610,6 +1549,7 @@ class AutomationViewSet(viewsets.ViewSet):
                 task_type=task_data["task_type"],
                 task_description=task_data["description"],
                 requirements=task_data.get("requirements", {}),
+                owner_id=str(request.user.id),
             )
 
             if not agent:
@@ -1619,17 +1559,20 @@ class AutomationViewSet(viewsets.ViewSet):
                 )
 
             # Create task
+            priority = task_data.get("priority", TaskPriority.NORMAL)
+            if priority not in TaskPriority.values:
+                return Response(
+                    {"error": "Invalid task priority"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             task = Task.objects.create(
                 title=task_data["title"],
                 description=task_data["description"],
                 task_type=task_data["task_type"],
                 priority=task_data.get("priority", "normal"),
                 assigned_agent=agent,
-                created_by=(
-                    request.user
-                    if request.user.is_authenticated
-                    else User.objects.get(username="default_user")
-                ),
+                created_by=request.user,
                 session=session,
                 requirements=task_data.get("requirements", {}),
                 input_data=task_data.get("input_data", {}),

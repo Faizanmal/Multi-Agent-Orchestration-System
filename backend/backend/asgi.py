@@ -19,6 +19,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings")
 django.setup()
 
 from agents.routing import websocket_urlpatterns
+from authentication.jwt_auth import WebSocketJWTAuthMiddleware
 
 django_asgi_app = get_asgi_application()
 
@@ -26,7 +27,9 @@ application = ProtocolTypeRouter(
     {
         "http": django_asgi_app,
         "websocket": AllowedHostsOriginValidator(
-            AuthMiddlewareStack(URLRouter(websocket_urlpatterns))
+            AuthMiddlewareStack(
+                WebSocketJWTAuthMiddleware(URLRouter(websocket_urlpatterns))
+            )
         ),
     }
 )

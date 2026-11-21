@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@100;200;300;400;500;600;700;800;900&display=swap');
 @config "../../tailwind.config.ts";
 @import "tailwindcss";
 
@@ -18,57 +17,92 @@
   
   @layer base {
     :root {
-      --background: 0 0% 100%;
-      --foreground: 0 0% 3.9%;
+      --background: 40 20% 98%;
+      --foreground: 220 16% 12%;
+      --surface: 0 0% 100%;
+      --surface-muted: 40 14% 95%;
       --card: 0 0% 100%;
-      --card-foreground: 0 0% 3.9%;
+      --card-foreground: 220 16% 12%;
       --popover: 0 0% 100%;
-      --popover-foreground: 0 0% 3.9%;
-      --primary: 0 0% 9%;
-      --primary-foreground: 0 0% 98%;
-      --secondary: 0 0% 96.1%;
-      --secondary-foreground: 0 0% 9%;
-      --muted: 0 0% 96.1%;
-      --muted-foreground: 0 0% 45.1%;
-      --accent: 0 0% 96.1%;
-      --accent-foreground: 0 0% 9%;
-      --destructive: 0 84.2% 60.2%;
+      --popover-foreground: 220 16% 12%;
+      --primary: 220 16% 16%;
+      --primary-foreground: 40 20% 98%;
+      --secondary: 40 10% 94%;
+      --secondary-foreground: 220 16% 16%;
+      --muted: 40 10% 94%;
+      --muted-foreground: 220 8% 42%;
+      --accent: 40 10% 94%;
+      --accent-foreground: 220 16% 16%;
+      --destructive: 4 72% 48%;
       --destructive-foreground: 0 0% 98%;
-      --border: 0 0% 89.8%;
-      --input: 0 0% 89.8%;
-      --ring: 0 0% 3.9%;
-      --chart-1: 12 76% 61%;
-      --chart-2: 173 58% 39%;
-      --chart-3: 197 37% 24%;
-      --chart-4: 43 74% 66%;
-      --chart-5: 27 87% 67%;
+      --border: 40 10% 88%;
+      --input: 40 10% 88%;
+      --ring: 195 70% 36%;
+      --chart-1: 195 60% 40%;
+      --chart-2: 160 40% 36%;
+      --chart-3: 35 70% 45%;
+      --chart-4: 220 16% 40%;
+      --chart-5: 4 55% 50%;
       --radius: 0.5rem;
+      --space-1: 0.25rem;
+      --space-2: 0.5rem;
+      --space-3: 0.75rem;
+      --space-4: 1rem;
+      --space-5: 1.5rem;
+      --space-6: 2rem;
+      /* Effect / run semantics — not decorative accents */
+      --status-pending: 220 10% 46%;
+      --status-proposed: 35 80% 42%;
+      --status-approved: 195 70% 36%;
+      --status-executed: 160 50% 32%;
+      --status-failed: 4 72% 48%;
+      --status-denied: 4 50% 40%;
+      --cost-estimate: 220 10% 42%;
+      --cost-recorded: 160 45% 30%;
+      --timeline-rail: 40 10% 85%;
+      --timeline-marker: 195 70% 36%;
+      --code-bg: 220 16% 14%;
+      --code-fg: 40 20% 96%;
     }
     .dark {
-      --background: 0 0% 3.9%;
-      --foreground: 0 0% 98%;
-      --card: 0 0% 3.9%;
-      --card-foreground: 0 0% 98%;
-      --popover: 0 0% 3.9%;
-      --popover-foreground: 0 0% 98%;
-      --primary: 0 0% 98%;
-      --primary-foreground: 0 0% 9%;
-      --secondary: 0 0% 14.9%;
-      --secondary-foreground: 0 0% 98%;
-      --muted: 0 0% 14.9%;
-      --muted-foreground: 0 0% 63.9%;
-      --accent: 0 0% 14.9%;
-      --accent-foreground: 0 0% 98%;
-      --destructive: 0 62.8% 30.6%;
+      --background: 220 16% 8%;
+      --foreground: 40 20% 96%;
+      --surface: 220 14% 11%;
+      --surface-muted: 220 12% 14%;
+      --card: 220 14% 11%;
+      --card-foreground: 40 20% 96%;
+      --popover: 220 14% 11%;
+      --popover-foreground: 40 20% 96%;
+      --primary: 40 20% 96%;
+      --primary-foreground: 220 16% 10%;
+      --secondary: 220 12% 16%;
+      --secondary-foreground: 40 20% 96%;
+      --muted: 220 12% 16%;
+      --muted-foreground: 220 8% 65%;
+      --accent: 220 12% 16%;
+      --accent-foreground: 40 20% 96%;
+      --destructive: 4 62% 48%;
       --destructive-foreground: 0 0% 98%;
-      --border: 0 0% 14.9%;
-      --input: 0 0% 14.9%;
-      --ring: 0 0% 83.1%;
-      --chart-1: 220 70% 50%;
-      --chart-2: 160 60% 45%;
-      --chart-3: 30 80% 55%;
-      --chart-4: 280 65% 60%;
-      --chart-5: 340 75% 55%;
+      --border: 220 10% 20%;
+      --input: 220 10% 20%;
+      --ring: 195 60% 50%;
+      --chart-1: 195 55% 50%;
+      --chart-2: 160 45% 45%;
+      --chart-3: 35 70% 50%;
+      --chart-4: 220 12% 60%;
+      --chart-5: 4 55% 55%;
+      --status-pending: 220 8% 62%;
+      --status-proposed: 35 75% 55%;
+      --status-approved: 195 60% 55%;
+      --status-executed: 160 45% 50%;
+      --status-failed: 4 70% 58%;
+      --status-denied: 4 45% 55%;
+      --cost-estimate: 220 8% 68%;
+      --cost-recorded: 160 40% 55%;
+      --timeline-rail: 220 10% 24%;
+      --timeline-marker: 195 60% 50%;
+      --code-bg: 220 18% 6%;
+      --code-fg: 40 15% 90%;
     }
   }
   
@@ -79,7 +113,28 @@
     body {
       background-color: hsl(var(--background));
       color: hsl(var(--foreground));
-      font-family: 'Inter', sans-serif;
+      font-family: var(--font-sans), "Source Sans 3", ui-sans-serif, sans-serif;
+    }
+    :focus-visible {
+      outline: 2px solid hsl(var(--ring));
+      outline-offset: 2px;
+    }
+    .font-mono,
+    code,
+    kbd,
+    pre {
+      font-family: var(--font-mono), "Source Code Pro", ui-monospace, monospace;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
     }
   }
 
@@ -467,3 +522,36 @@
   .prose a:hover {
     color: hsl(var(--primary) / 0.8);
   }
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+:root[data-compact-mode="true"] .space-y-6 > :not([hidden]) ~ :not([hidden]) {
+  margin-block-start: 1rem;
+}
+
+:root[data-compact-mode="true"] .gap-6 {
+  gap: 1rem;
+}
+
+@media (max-width: 1023px) {
+  .app-sidebar {
+    width: min(18rem, 85vw) !important;
+  }
+}

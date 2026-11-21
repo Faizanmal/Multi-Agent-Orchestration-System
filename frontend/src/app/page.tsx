@@ -98,8 +98,8 @@ export default function LandingPage() {
                 },
                 {
                   icon: <Zap className="w-6 h-6" />,
-                  title: 'Real-time Processing',
-                  description: 'Lightning-fast inference powered by Groq'
+                  title: 'Model Provider Choice',
+                  description: 'Connect a supported model provider to power your agents and workflows'
                 }
               ].map((feature) => (
                 <motion.div key={feature.title} variants={staggerItem}>
@@ -126,10 +126,10 @@ export default function LandingPage() {
           >
             <div className="text-center mb-12">
               <h2 className="text-4xl md:text-5xl font-bold text-gradient mb-4">
-                Experience the Future of AI Chat
+                Chat with Your Agents
               </h2>
               <p className="text-xl text-gray-600 dark:text-gray-400 max-w-2xl mx-auto">
-                Interact with our intelligent agents in real-time
+                Start conversations with agents in your workspace
               </p>
             </div>
 
@@ -153,19 +153,19 @@ export default function LandingPage() {
           >
             <motion.div variants={staggerItem} className="text-center mb-16">
               <h2 className="text-4xl md:text-5xl font-bold text-gradient mb-4">
-                Built for speed
+                Bring Your Model Provider
               </h2>
               <p className="text-xl text-gray-600 dark:text-gray-400">
-                Groq-powered inference for responsive multi-agent workflows
+                Configure a supported provider to power agent conversations and workflows
               </p>
             </motion.div>
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
               {[
-                { value: '5', label: 'Agent Roles' },
-                { value: '3+', label: 'AI Providers' },
+                { value: '6', label: 'Agent Types' },
+                { value: '3+', label: 'Providers (when configured)' },
                 { value: 'Beta', label: 'Public Launch' },
-                { value: 'Groq', label: 'Fast Inference' }
+                { value: 'Flexible', label: 'Model Providers' }
               ].map((stat) => (
                 <motion.div
                   key={stat.label}
@@ -199,38 +199,35 @@ export default function LandingPage() {
                 Choose Your Plan
               </h2>
               <p className="text-xl text-gray-600 dark:text-gray-400">
-                Start free, scale as you grow
+                Start free with 100 messages per month. Paid plan pricing is shown before checkout.
               </p>
             </motion.div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
               <motion.div variants={staggerItem}>
                 <PricingCard
-                  name="Starter"
+                  name="Free"
                   price="$0"
                   period="/month"
                   ctaHref="/register"
                   features={[
-                    '5 Active Agents',
                     '100 Messages/month',
-                    'Email Support',
-                    'Core Automations'
+                    'Agent chat and workflows',
+                    'Usage tracking'
                   ]}
                 />
               </motion.div>
 
               <motion.div variants={staggerItem}>
                 <PricingCard
-                  name="Professional"
-                  price="$49"
-                  period="/month"
+                  name="Pro"
+                  price="Paid"
+                  period="subscription"
                   ctaHref="/register"
                   features={[
-                    'Unlimited Agents',
                     '10,000 Messages/month',
-                    'Priority Support',
-                    'Integrations',
-                    'Usage Metering'
+                    'Monthly usage metering',
+                    'Price shown before payment'
                   ]}
                   highlighted
                 />
@@ -239,16 +236,14 @@ export default function LandingPage() {
               <motion.div variants={staggerItem}>
                 <PricingCard
                   name="Premium"
-                  price="Custom"
-                  period=""
+                  price="Paid"
+                  period="subscription"
                   ctaHref="/register"
                   ctaLabel="Contact Us"
                   features={[
-                    'Everything in Pro',
-                    'Custom Limits',
-                    'Dedicated Onboarding',
-                    'Security Review',
-                    'Priority Roadmap Input'
+                    '1,000,000 Messages/month',
+                    'Monthly usage metering',
+                    'Price shown before payment'
                   ]}
                 />
               </motion.div>

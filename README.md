@@ -1,6 +1,6 @@
 # 🚀 Multi-Agent Orchestration System
 
-> **Public Beta** — Build and run multi-agent workflows with Groq-powered inference. Core flows (auth, agents, chat, automations) are usable; advanced modules are still maturing.
+> **Public Beta** — Build and run multi-agent workflows with Groq-powered inference. Start with one agent and a chat session; workflows, integrations, and coordination are evolving and should be validated in your environment before production use.
 
 ![Status](https://img.shields.io/badge/status-public_beta-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.11+-green.svg)
@@ -103,14 +103,14 @@ graph TB
 ### Prerequisites
 
 - Docker & Docker Compose
-- Node.js 20+ (for local development)
+- Node.js 22.10+ (matches the frontend package engine requirement)
 - Python 3.11+ (for local development)
 - Git
 
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/yourusername/multi-agent-orchestration-system.git
+git clone YOUR_REPOSITORY_URL
 cd multi-agent-orchestration-system
 ```
 
@@ -120,13 +120,13 @@ cd multi-agent-orchestration-system
 # Backend environment
 cp backend/.env.example backend/.env
 
-# Frontend environment
-cp frontend/.env.example frontend/.env.local
-
 # Edit backend/.env with your API keys
 # Required: GROQ_API_KEY
 # Optional: OPENAI_API_KEY, AZURE_API_KEY
+# DEBUG defaults to False. Set DEBUG=True only for local development.
 ```
+
+The frontend has no checked-in environment template. For a non-local backend, create `frontend/.env.local` and set `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` to the reachable API and WebSocket URLs. Both default to localhost for development.
 
 ### 3. Backend Setup
 
@@ -175,6 +175,16 @@ npm run dev
 
 ## 🛠️ Development
 
+### First successful run
+
+1. Start the backend and frontend using the steps above.
+2. Register and sign in, then create one agent with a narrow, clear job.
+3. Open Chat, select the agent, and ask it a concrete question.
+4. Check the response and task history before adding integrations or inviting teammates.
+5. Create a workflow only after the single-agent path works; connect external tools after reviewing their permissions.
+
+If a step fails, check that the backend is running, `GROQ_API_KEY` is configured, migrations have completed, and the browser can reach the API URL configured for the frontend.
+
 ### Project Structure
 
 ```
@@ -211,8 +221,8 @@ python manage.py migrate
 # Start development server
 python manage.py runserver
 
-# Run tests
-python manage.py test
+# Run backend tests
+pytest
 
 # Create new Django app
 python manage.py startapp your_app_name
@@ -408,18 +418,17 @@ We welcome contributions! This is a development project and we're actively looki
 - ⚡ Performance optimizations
 - 🔧 DevOps and deployment
 
-## � Known Issues
+## Known limitations
 
-- [ ] Database UUID consistency issues (being addressed)
-- [ ] WebSocket connection stability needs improvement
-- [ ] File upload size limitations
-- [ ] Error handling in agent coordination
-- [ ] Performance optimization needed for large datasets
+- The application is in public beta; advanced modules and external integrations need end-to-end validation in the target deployment.
+- WebSocket connections now require an authenticated user who owns the session. Reconnect behavior and deployment-specific storage still need operational testing; uploads are capped at 50 MB by default and can be adjusted with `MAX_FILE_UPLOAD_SIZE`.
+- Workflow execution is concurrent for independent steps, but large workflows and datasets still need performance benchmarks.
+- Test coverage is growing; run backend and frontend checks before deploying changes.
 
 ## 🔮 Future Roadmap
 
 ### Version 1.0 Goals
-- [ ] Stable agent coordination
+- [ ] Stable agent coordination with ownership and failure-path regression coverage
 - [ ] Complete multi-modal processing
 - [x] Production-ready deployment (GCP backend path in `deploy/gcp/`)
 - [ ] Comprehensive testing suite

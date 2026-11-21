@@ -2,28 +2,21 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { Suspense, useState, useRef, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   MessageSquare,
   Send,
-  Paperclip,
   User,
   MoreVertical,
   Trash2,
   Copy,
   Check,
   RefreshCw,
-  ThumbsUp,
-  ThumbsDown,
   Plus,
   Search,
-  Sparkles,
-  Zap,
   Download,
-  Star,
-  Archive,
-  Pin,
 } from 'lucide-react';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -55,35 +48,72 @@ import {
 } from '@/components/ui/tooltip';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { CodeHighlighter } from '@/components/chat/CodeHighlighter';
 import { cn } from '@/lib/utils';
-import { getSessions, getMessages, sendMessage, getAgents, createSession, addAgentToSession } from '@/lib/api';
+import { getSessions, getMessages, sendMessage, getAgents, createSession, addAgentToSession, deleteSession } from '@/lib/api';
 import { axiosErrorDetail, errorMessage as getErrorMessage, isQuotaLimitError } from '@/types/api';
 import { dispatchQuotaLimit } from '@/components/billing/QuotaUpgradeDialog';
 import { trackEvent, trackOnce } from '@/lib/analytics';
 import Link from 'next/link';
 import { useWebSocket } from '@/hooks/useWebSocket';
+import { getWebSocketBaseUrl } from '@/lib/websocket-url';
 import { AgentThinkingIndicator } from '@/components/chat/AgentThinkingIndicator';
-export default function ChatPage() {
+import { toast } from 'sonner';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+const EMPTY_MESSAGES: any[] = [];
+
+function ChatPageContent() {
+  const searchParams = useSearchParams();
   const [messages, setMessages] = useState<any[]>([]);
-  const [input, setInput] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
-  const [thinkingStatus, setThinkingStatus] = useState<string | null>(null);
+  const [messagesSessionId, setMessagesSessionId] = useState<string | null>(null);
+  const [failedMessagesSessionId, setFailedMessagesSessionId] = useState<string | null>(null);
+  const [input, setInput] = useState(() => searchParams.get('prompt') || '');
+  const [conversationSearch, setConversationSearch] = useState('');
+  const [typingSessionId, setTypingSessionId] = useState<string | null>(null);
+  const [thinkingStatusValue, setThinkingStatusValue] = useState<string | null>(null);
+  const [thinkingStatusSessionId, setThinkingStatusSessionId] = useState<string | null>(null);
   const [apiAgents, setApiAgents] = useState<any[]>([]);
   const [apiConversations, setApiConversations] = useState<any[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<any>(null);
   const [selectedConversation, setSelectedConversation] = useState<any>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [isDeletingConversation, setIsDeletingConversation] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const activeConversationIdRef = useRef<string | null>(null);
+  const isTyping = Boolean(selectedConversation?.id && typingSessionId === selectedConversation.id);
+  const thinkingStatus = selectedConversation?.id === thinkingStatusSessionId ? thinkingStatusValue : null;
+  const updateThinkingStatus = (value: string | null) => {
+    setThinkingStatusValue(value);
+    if (value) setThinkingStatusSessionId(activeConversationIdRef.current || selectedConversation?.id || null);
+  };
+  const visibleMessages = selectedConversation?.id === messagesSessionId ? messages : EMPTY_MESSAGES;
+  const isLoadingMessages = Boolean(
+    selectedConversation?.id &&
+    selectedConversation.id !== messagesSessionId &&
+    selectedConversation.id !== failedMessagesSessionId
+  );
+
+  useEffect(() => {
+    activeConversationIdRef.current = selectedConversation?.id || null;
+  }, [selectedConversation?.id]);
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
   };
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages]);
+  }, [visibleMessages]);
 
   // Initial load
   useEffect(() => {
@@ -100,17 +130,21 @@ export default function ChatPage() {
           title: s.name || 'Conversation',
           agent: s.agents && s.agents.length > 0 ? s.agents[0].name : 'Orchestrator',
           agentId: s.agents && s.agents.length > 0 ? s.agents[0].id : null,
-          lastMessage: s.status || 'Active',
+          lastMessage: s.message_count
+            ? `${s.message_count} message${s.message_count === 1 ? '' : 's'}`
+            : 'No messages yet',
           time: new Date(s.created_at).toLocaleDateString(),
-          unread: 0,
-          pinned: false
         }));
         
         setApiAgents(agents);
         setApiConversations(sessions);
         
-        if (agents.length > 0) setSelectedAgent(agents[0]);
-        if (sessions.length > 0) setSelectedConversation(sessions[0]);
+        if (sessions.length > 0) {
+          setSelectedConversation(sessions[0]);
+          setSelectedAgent(agents.find((agent: any) => agent.id === sessions[0].agentId) || agents[0] || null);
+        } else if (agents.length > 0) {
+          setSelectedAgent(agents[0]);
+        }
       } catch (err) {
         console.error('Failed to load chat data:', err);
       }
@@ -120,10 +154,12 @@ export default function ChatPage() {
 
   // Load messages when conversation changes
   useEffect(() => {
+    let isCurrent = true;
     const loadConversationMessages = async () => {
       if (!selectedConversation?.id) return;
       try {
         const msgsRes = await getMessages(selectedConversation.id);
+        if (!isCurrent) return;
         const msgs = (msgsRes as any).results || [];
         setMessages(msgs.map((m: any) => ({
           id: m.id,
@@ -132,29 +168,38 @@ export default function ChatPage() {
           timestamp: new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           agent: m.sender_name ? undefined : (selectedAgent?.name || 'Agent')
         })));
+        setMessagesSessionId(selectedConversation.id);
+        setFailedMessagesSessionId(null);
       } catch (err) {
-        console.error('Failed to load messages:', err);
+        if (isCurrent) {
+          console.error('Failed to load messages:', err);
+          setFailedMessagesSessionId(selectedConversation.id);
+          toast.error('Could not load this conversation. Try selecting it again.');
+        }
       }
     };
     loadConversationMessages();
+    return () => {
+      isCurrent = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload when conversation changes
   }, [selectedConversation?.id]);
 
   const wsUrl = selectedConversation?.id 
-    ? `${process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:8000'}/ws/session/${selectedConversation.id}/` 
+    ? `${getWebSocketBaseUrl()}/ws/session/${selectedConversation.id}/`
     : '';
 
-  const { sendMessage: wsSendMessage, connectionStatus } = useWebSocket({
+  useWebSocket({
     url: wsUrl,
     onMessage: (msg) => {
-      console.log("WS Msg:", msg);
       if (msg.type === 'chat_message') {
         const payload = msg.message as any;
         setMessages(prev => {
           if (prev.some(m => m.id === payload.id)) return prev;
           return [...prev, {
             id: payload.id,
-            role: payload.sender === 'Anonymous' || payload.sender === 'websocket_user' ? 'user' : 'user', // Simplified
+            // SessionConsumer emits chat_message for user-authored messages; agent replies use agent_response.
+            role: 'user',
             content: payload.content,
             timestamp: payload.timestamp ? new Date(payload.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : new Date().toLocaleTimeString(),
             agent: undefined
@@ -163,7 +208,7 @@ export default function ChatPage() {
       }
       else if (msg.type === 'agent_response') {
         const payload = msg.response as any;
-        setIsTyping(false);
+        setTypingSessionId(null);
         setMessages(prev => {
           // If we already have a streaming message with same ID or a placeholder, update it. For now just append.
           return [...prev, {
@@ -177,8 +222,8 @@ export default function ChatPage() {
         setApiConversations(prev => prev.map(c => c.id === selectedConversation?.id ? { ...c, lastMessage: payload.content } : c));
       }
       else if (msg.type === 'stream_start') {
-        setIsTyping(true);
-        setThinkingStatus(
+        setTypingSessionId(selectedConversation?.id || null);
+        updateThinkingStatus(
           typeof msg.message === 'string' ? msg.message : 'Generating response...'
         );
         setMessages(prev => [...prev, {
@@ -191,8 +236,8 @@ export default function ChatPage() {
         }]);
       }
       else if (msg.type === 'stream_chunk') {
-        setThinkingStatus(null);
-        setIsTyping(false);
+        updateThinkingStatus(null);
+        setTypingSessionId(null);
         setMessages(prev => {
           const newMsgs = [...prev];
           const streamIdx = newMsgs.findIndex(m => m.id === 'stream-current' || m.isStreaming);
@@ -203,8 +248,8 @@ export default function ChatPage() {
         });
       }
       else if (msg.type === 'stream_end') {
-        setIsTyping(false);
-        setThinkingStatus(null);
+        setTypingSessionId(null);
+        updateThinkingStatus(null);
         setMessages(prev => {
           const newMsgs = [...prev];
           const streamIdx = newMsgs.findIndex(m => m.id === 'stream-current' || m.isStreaming);
@@ -219,8 +264,8 @@ export default function ChatPage() {
         });
       }
       else if (msg.type === 'agent_status_update' || msg.type === 'agent_thinking') {
-        setIsTyping(true);
-        setThinkingStatus(
+        setTypingSessionId(selectedConversation?.id || null);
+        updateThinkingStatus(
           (typeof msg.status === 'string' && msg.status) ||
           (typeof msg.message === 'string' && msg.message) ||
           'Agent working...'
@@ -230,7 +275,7 @@ export default function ChatPage() {
   });
 
   const handleSend = async () => {
-    if (!input.trim()) return;
+    if (!input.trim() || isTyping) return;
     
     let activeSession = selectedConversation;
     if (!activeSession) {
@@ -249,11 +294,12 @@ export default function ChatPage() {
           title: activeSession.name || 'New Conversation',
           agent: selectedAgent?.name || 'Orchestrator',
           agentId: selectedAgent?.id || null,
-          lastMessage: 'Started',
+          lastMessage: 'No messages yet',
           time: new Date().toLocaleTimeString(),
-          unread: 0,
-          pinned: false
         };
+        setMessages([]);
+        setMessagesSessionId(activeSession.id);
+        setFailedMessagesSessionId(null);
         setApiConversations(prev => [activeSession, ...prev]);
         setSelectedConversation(activeSession);
         
@@ -277,48 +323,40 @@ export default function ChatPage() {
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     }]);
     
-    setIsTyping(true);
+    setTypingSessionId(activeSession.id);
 
     try {
-      if (selectedAgent?.id) {
-        try { await addAgentToSession(activeSession.id, selectedAgent.id); } catch { /* ignore */ }
-      }
-      
-      // Prefer token streaming over the WebSocket when connected
-      if (connectionStatus === 'connected') {
-        setThinkingStatus('Connecting to agent...');
-        wsSendMessage({
-          type: 'stream_request',
-          content: messageContent,
-          message: messageContent,
-          message_type: 'text',
-          metadata: { agent_id: selectedAgent?.id },
-          agent_id: selectedAgent?.id,
-        });
-      } else {
-        // Fallback to HTTP POST
-        const responseMsg = await sendMessage(activeSession.id, {
-          content: messageContent,
-          message_type: 'text',
-          metadata: { agent_id: selectedAgent?.id },
-        });
+      // Use the persisted API workflow so the user message, orchestration result,
+      // and processing metadata all belong to the same conversation history.
+      updateThinkingStatus('Working through your request...');
+      const responseMsg = await sendMessage(activeSession.id, {
+        content: messageContent,
+        message_type: 'text',
+        metadata: { agent_id: selectedAgent?.id },
+      });
 
-        const aiMessage = {
-          id: responseMsg.id || (Date.now() + 1).toString(),
-          role: 'assistant',
-          content: responseMsg.content || responseMsg.metadata?.content || responseMsg.metadata?.response || 'Done.',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          agent: selectedAgent?.name || 'Agent',
-        };
+      const aiMessage = {
+        id: responseMsg.id || (Date.now() + 1).toString(),
+        role: 'assistant',
+        content: responseMsg.content || responseMsg.metadata?.content || responseMsg.metadata?.response || 'The request completed without a response.',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        agent: responseMsg.sender_agent_name || selectedAgent?.name || 'Agent',
+      };
+      if (activeConversationIdRef.current === activeSession.id) {
         setMessages(prev => [...prev, aiMessage]);
-        setApiConversations(prev => prev.map(c => c.id === activeSession.id ? { ...c, lastMessage: responseMsg.content } : c));
-        setIsTyping(false);
+        setTypingSessionId(null);
+        updateThinkingStatus(null);
       }
+      setApiConversations(prev => prev.map(c => c.id === activeSession.id ? { ...c, lastMessage: aiMessage.content } : c));
       trackEvent('message_sent', { session_id: activeSession.id });
       trackOnce('first_message_sent', { session_id: activeSession.id });
     } catch (err: unknown) {
       console.error('Failed to send message:', err);
-      setIsTyping(false);
+      const requestStillVisible = activeConversationIdRef.current === activeSession?.id;
+      if (requestStillVisible) {
+        setTypingSessionId(null);
+        updateThinkingStatus(null);
+      }
       if (isQuotaLimitError(err)) {
         const data = (err as { response?: { data?: { message?: string; usage?: { used?: number; limit?: number; tier?: string } } } }).response?.data;
         dispatchQuotaLimit({
@@ -340,7 +378,40 @@ export default function ChatPage() {
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         agent: 'System',
       };
-      setMessages(prev => [...prev, assistantError]);
+      if (requestStillVisible) setMessages(prev => [...prev, assistantError]);
+    }
+  };
+
+  const exportConversation = () => {
+    if (!selectedConversation) return;
+    const transcript = visibleMessages.map((message) =>
+      `[${message.timestamp || ''}] ${message.role === 'user' ? 'You' : message.agent || 'Agent'}:\n${message.content}`
+    ).join('\n\n');
+    const blob = new Blob([`${selectedConversation.title || 'Conversation'}\n\n${transcript}\n`], {
+      type: 'text/plain;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${String(selectedConversation.title || 'conversation').replace(/[^a-z0-9-_]+/gi, '-').toLowerCase()}.txt`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  };
+
+  const removeConversation = async () => {
+    if (!selectedConversation?.id) return;
+    setIsDeletingConversation(true);
+    try {
+      await deleteSession(selectedConversation.id);
+      setApiConversations((current) => current.filter((conversation) => conversation.id !== selectedConversation.id));
+      setSelectedConversation(null);
+      setMessages([]);
+      setDeleteDialogOpen(false);
+      toast.success('Conversation deleted');
+    } catch (error) {
+      toast.error(axiosErrorDetail(error) || 'Could not delete this conversation. Try again.');
+    } finally {
+      setIsDeletingConversation(false);
     }
   };
 
@@ -350,22 +421,28 @@ export default function ChatPage() {
     setTimeout(() => setCopied(null), 2000);
   };
 
+  const normalizedConversationSearch = conversationSearch.trim().toLowerCase();
+  const visibleConversations = apiConversations.filter((conversation) =>
+    (!selectedAgent || conversation.agentId === selectedAgent.id || conversation.agent === 'Orchestrator') &&
+    `${conversation.title} ${conversation.lastMessage}`.toLowerCase().includes(normalizedConversationSearch)
+  );
+
   return (
     <AppLayout>
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        className="h-[calc(100vh-8rem)] flex gap-6"
+        className="h-[calc(100vh-8rem)] min-h-[32rem] flex flex-col gap-4 lg:flex-row lg:gap-6"
       >
         {/* Sidebar - Conversations */}
-        <Card className="w-80 shrink-0 flex flex-col">
+        <Card className="h-56 w-full shrink-0 flex flex-col lg:h-auto lg:w-80">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <CardTitle className="text-lg flex items-center gap-2">
                 <MessageSquare className="h-5 w-5" />
                 Chats
               </CardTitle>
-              <Button size="icon" variant="ghost" onClick={() => {
+              <Button size="icon" variant="ghost" aria-label="Start a new chat" title="Start a new chat" onClick={() => {
                 setSelectedConversation(null);
                 setMessages([]);
               }}>
@@ -374,18 +451,26 @@ export default function ChatPage() {
             </div>
             <div className="relative mt-2">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input placeholder="Search conversations..." className="pl-10" />
+              <Input
+                placeholder="Search conversations..."
+                aria-label="Search conversations"
+                className="pl-10"
+                value={conversationSearch}
+                onChange={(event) => setConversationSearch(event.target.value)}
+              />
             </div>
           </CardHeader>
           <CardContent className="flex-1 p-0 overflow-hidden">
             <ScrollArea className="h-full">
               <div className="p-2 space-y-1">
-                {apiConversations
-                  .filter(conv => !selectedAgent || conv.agentId === selectedAgent.id || conv.agent === 'Orchestrator')
-                  .map((conv) => (
+                {visibleConversations.map((conv) => (
                   <motion.button
                     key={conv.id}
-                    onClick={() => setSelectedConversation(conv)}
+                    onClick={() => {
+                      setSelectedConversation(conv);
+                      const conversationAgent = apiAgents.find((agent) => agent.id === conv.agentId);
+                      if (conversationAgent) setSelectedAgent(conversationAgent);
+                    }}
                     className={cn(
                       "w-full flex items-start gap-3 p-3 rounded-lg text-left transition-colors",
                       selectedConversation?.id === conv.id
@@ -403,25 +488,30 @@ export default function ChatPage() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between">
                         <span className="font-medium truncate flex items-center gap-1">
-                          {conv.pinned && <Pin className="h-3 w-3 text-primary" />}
                           {conv.title}
                         </span>
                         <span className="text-xs text-muted-foreground">{conv.time}</span>
                       </div>
                       <p className="text-sm text-muted-foreground truncate">{conv.lastMessage}</p>
                     </div>
-                    {conv.unread > 0 && (
-                      <Badge className="h-5 px-1.5">{conv.unread}</Badge>
-                    )}
                   </motion.button>
                 ))}
+                {visibleConversations.length === 0 && (
+                  <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+                    {normalizedConversationSearch
+                      ? 'No chats match your search.'
+                      : apiConversations.length === 0
+                        ? 'Your chats will appear here after your first message.'
+                        : 'No chats for this agent yet.'}
+                  </p>
+                )}
               </div>
             </ScrollArea>
           </CardContent>
         </Card>
 
         {/* Main Chat Area */}
-        <Card className="flex-1 flex flex-col overflow-hidden">
+        <Card className="min-h-0 flex-1 flex flex-col overflow-hidden">
           {/* Chat Header */}
           <CardHeader className="border-b shrink-0">
             <div className="flex items-center justify-between">
@@ -436,12 +526,19 @@ export default function ChatPage() {
                       variant="outline"
                       className={cn(
                         "text-xs",
-                        selectedAgent?.status === 'online' && "text-green-500 border-green-500/30",
-                        selectedAgent?.status === 'busy' && "text-yellow-500 border-yellow-500/30",
-                        selectedAgent?.status === 'offline' && "text-muted-foreground"
+                        ['active', 'online'].includes(selectedAgent?.status) && "text-green-600 border-green-600/30",
+                        ['processing', 'busy'].includes(selectedAgent?.status) && "text-yellow-600 border-yellow-600/30",
+                        selectedAgent?.status === 'error' && "text-destructive border-destructive/30",
+                        ['idle', 'offline', undefined].includes(selectedAgent?.status) && "text-muted-foreground"
                       )}
                     >
-                      {selectedAgent?.status || 'offline'}
+                      {selectedAgent?.status === 'processing' || selectedAgent?.status === 'busy'
+                        ? 'Working'
+                        : selectedAgent?.status === 'error'
+                          ? 'Needs attention'
+                          : selectedAgent?.status === 'active' || selectedAgent?.status === 'online'
+                            ? 'Ready'
+                            : 'Idle'}
                     </Badge>
                   </CardTitle>
                   <CardDescription>{selectedAgent?.type || 'Unknown'} agent</CardDescription>
@@ -480,20 +577,16 @@ export default function ChatPage() {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem>
-                      <Star className="h-4 w-4 mr-2" />
-                      Star conversation
-                    </DropdownMenuItem>
-                    <DropdownMenuItem>
-                      <Archive className="h-4 w-4 mr-2" />
-                      Archive
-                    </DropdownMenuItem>
-                    <DropdownMenuItem>
+                    <DropdownMenuItem disabled={!selectedConversation} onSelect={exportConversation}>
                       <Download className="h-4 w-4 mr-2" />
                       Export chat
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem className="text-destructive">
+                    <DropdownMenuItem
+                      className="text-destructive"
+                      disabled={!selectedConversation || isDeletingConversation}
+                      onSelect={() => setDeleteDialogOpen(true)}
+                    >
                       <Trash2 className="h-4 w-4 mr-2" />
                       Delete conversation
                     </DropdownMenuItem>
@@ -507,7 +600,10 @@ export default function ChatPage() {
           <CardContent className="flex-1 overflow-hidden p-0">
             <ScrollArea className="h-full p-4">
               <div className="space-y-6">
-                {messages.length === 0 && (
+                {isLoadingMessages && (
+                  <p className="py-8 text-center text-sm text-muted-foreground" role="status">Loading conversation…</p>
+                )}
+                {visibleMessages.length === 0 && !isLoadingMessages && (
                   <div className="flex flex-col items-center justify-center py-16 text-center px-6">
                     <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted mb-4">
                       <MessageSquare className="h-8 w-8 text-muted-foreground" />
@@ -536,7 +632,7 @@ export default function ChatPage() {
                   </div>
                 )}
                 <AnimatePresence>
-                  {messages.map((message, index) => (
+                  {visibleMessages.map((message, index) => (
                     <motion.div
                       key={message.id}
                       initial={{ opacity: 0, y: 20 }}
@@ -577,16 +673,11 @@ export default function ChatPage() {
                                     const match = /language-(\w+)/.exec(className || '');
                                     const isInline = !match && !String(children).includes('\n');
                                     return !isInline && match ? (
-                                      <SyntaxHighlighter
-                                        // @ts-expect-error prism theme export type mismatch
-                                        style={oneDark}
+                                      <CodeHighlighter
                                         language={match[1]}
-                                        PreTag="div"
+                                        code={String(children).replace(/\n$/, '')}
                                         className="rounded-md text-sm"
-                                        {...rest}
-                                      >
-                                        {String(children).replace(/\n$/, '')}
-                                      </SyntaxHighlighter>
+                                      />
                                     ) : (
                                       <code className="bg-muted px-1 py-0.5 rounded text-sm font-mono" {...rest}>
                                         {children}
@@ -638,13 +729,18 @@ export default function ChatPage() {
                                   <TooltipContent>Copy</TooltipContent>
                                 </Tooltip>
                               </TooltipProvider>
-                              <Button variant="ghost" size="icon" className="h-6 w-6">
-                                <ThumbsUp className="h-3 w-3" />
-                              </Button>
-                              <Button variant="ghost" size="icon" className="h-6 w-6">
-                                <ThumbsDown className="h-3 w-3" />
-                              </Button>
-                              <Button variant="ghost" size="icon" className="h-6 w-6">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6"
+                                aria-label="Reuse the preceding prompt"
+                                title="Reuse the preceding prompt"
+                                onClick={() => {
+                                  const previousUserMessage = [...visibleMessages.slice(0, index)].reverse().find((item) => item.role === 'user');
+                                  if (previousUserMessage) setInput(previousUserMessage.content);
+                                  else toast.info('There is no earlier prompt to reuse.');
+                                }}
+                              >
                                 <RefreshCw className="h-3 w-3" />
                               </Button>
                             </>
@@ -678,37 +774,49 @@ export default function ChatPage() {
                     }
                   }}
                 />
-                <div className="absolute right-2 bottom-2 flex items-center gap-1">
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button variant="ghost" size="icon" className="h-8 w-8">
-                          <Paperclip className="h-4 w-4" />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Attach file</TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
-                </div>
               </div>
-              <Button onClick={handleSend} size="lg" className="h-[60px] gap-2">
+              <Button onClick={handleSend} size="lg" className="h-[60px] gap-2" disabled={!input.trim() || isTyping}>
                 <Send className="h-5 w-5" />
-                Send
+                {isTyping ? 'Working…' : 'Send'}
               </Button>
             </div>
             <div className="flex items-center gap-2 mt-2">
-              <Badge variant="outline" className="text-xs gap-1">
-                <Sparkles className="h-3 w-3" />
-                GPT-4 Turbo
-              </Badge>
-              <Badge variant="outline" className="text-xs gap-1">
-                <Zap className="h-3 w-3" />
-                Fast mode
-              </Badge>
+              <p className="text-xs text-muted-foreground">Messages are saved to this conversation. Press Enter to send; Shift+Enter for a new line.</p>
             </div>
           </div>
         </Card>
       </motion.div>
+      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this conversation?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes “{selectedConversation?.title || 'Conversation'}” and its message history.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isDeletingConversation}>Keep conversation</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={isDeletingConversation}
+              onClick={(event) => {
+                event.preventDefault();
+                void removeConversation();
+              }}
+            >
+              {isDeletingConversation ? 'Deleting…' : 'Delete conversation'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AppLayout>
+  );
+}
+
+export default function ChatPage() {
+  return (
+    <Suspense fallback={<AppLayout><div className="mx-auto max-w-7xl py-10 text-center text-muted-foreground">Loading conversations…</div></AppLayout>}>
+      <ChatPageContent />
+    </Suspense>
   );
 }

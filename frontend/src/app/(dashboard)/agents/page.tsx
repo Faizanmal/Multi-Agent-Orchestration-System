@@ -70,6 +70,15 @@ const agentTypes = {
   custom: { icon: Settings, color: 'text-slate-500', bg: 'bg-slate-500/10', gradient: 'from-slate-500 to-gray-500' },
 };
 
+const agentTypeGuidance: Record<keyof typeof agentTypes, string> = {
+  orchestrator: 'Break a request into steps and coordinate other agents.',
+  vision: 'Interpret images and other visual inputs.',
+  reasoning: 'Analyze information and produce careful, structured answers.',
+  action: 'Carry out supported tasks and use connected tools.',
+  memory: 'Retrieve and organize information for later tasks.',
+  custom: 'Define a role that fits your own workflow.',
+};
+
 type DisplayAgent = Agent & {
   description?: string;
   configuration?: { description?: string };
@@ -91,6 +100,11 @@ export default function AgentsPage() {
   const [filterStatus, setFilterStatus] = useState('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [editingAgent, setEditingAgent] = useState<DisplayAgent | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [busyAgentIds, setBusyAgentIds] = useState<string[]>([]);
 
   // Form states
   const [newName, setNewName] = useState('');
@@ -120,17 +134,19 @@ export default function AgentsPage() {
   }, []);
 
   const handleCreateAgent = async () => {
-    if (!newName) {
-      toast({ title: 'Error', description: 'Agent Name is required', variant: 'destructive' });
+    const agentName = newName.trim();
+    if (!agentName) {
+      toast({ title: 'Add an agent name', description: 'A clear name helps you find and choose this agent later.', variant: 'destructive' });
       return;
     }
     
     setIsCreating(true);
     try {
       await apiClient.createAgent({
-        name: newName,
+        name: agentName,
         type: newType as Agent['type'],
-        status: autoActivate ? 'active' : 'idle',
+        status: autoActivate ? 'active' : 'offline',
+        is_active: autoActivate,
         capabilities: newCapabilities,
         configuration: {
           description: newDescription,
@@ -151,10 +167,11 @@ export default function AgentsPage() {
       setNewCapabilities([]);
       setAutoActivate(false);
       
-      toast({ title: 'Success', description: `Agent ${newName} created successfully.` });
+      toast({ title: 'Agent created', description: `${agentName} is ready to configure and use.` });
     } catch (error) {
       console.error('Create error:', error);
-      toast({ title: 'Error', description: 'Failed to create agent', variant: 'destructive' });
+      const detail = error instanceof Error ? error.message : 'Please try again.';
+      toast({ title: 'Could not create agent', description: detail, variant: 'destructive' });
     } finally {
       setIsCreating(false);
     }
@@ -165,6 +182,68 @@ export default function AgentsPage() {
       prev.includes(cap) ? prev.filter(c => c !== cap) : [...prev, cap]
     );
   };
+
+  const withAgentBusy = async (agentId: string, action: () => Promise<void>) => {
+    setBusyAgentIds((ids) => [...ids, agentId]);
+    try { await action(); }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : 'Please try again.';
+      toast({ title: 'Agent action failed', description: detail, variant: 'destructive' });
+    } finally {
+      setBusyAgentIds((ids) => ids.filter((id) => id !== agentId));
+    }
+  };
+
+  const toggleAgent = (agent: DisplayAgent) => withAgentBusy(agent.id, async () => {
+    const updated = agent.is_active
+      ? await apiClient.deactivateAgent(agent.id)
+      : await apiClient.activateAgent(agent.id);
+    setAgents((current) => current.map((item) => item.id === agent.id ? { ...item, ...updated } : item));
+    toast({ title: updated.is_active ? 'Agent activated' : 'Agent paused', description: updated.name });
+  });
+
+  const openEdit = (agent: DisplayAgent) => {
+    setEditingAgent(agent);
+    setEditName(agent.name);
+    setEditDescription(agent.description || agent.configuration?.description || '');
+  };
+
+  const saveEdit = async () => {
+    if (!editingAgent || !editName.trim()) return;
+    setIsSavingEdit(true);
+    try {
+      const updated = await apiClient.updateAgent(editingAgent.id, {
+        name: editName.trim(),
+        configuration: { ...editingAgent.configuration, description: editDescription.trim() },
+      });
+      setAgents((current) => current.map((item) => item.id === updated.id ? { ...item, ...updated } : item));
+      setEditingAgent(null);
+      toast({ title: 'Agent updated', description: updated.name });
+    } catch (error) {
+      toast({ title: 'Could not update agent', description: error instanceof Error ? error.message : 'Please try again.', variant: 'destructive' });
+    } finally { setIsSavingEdit(false); }
+  };
+
+  const duplicateAgent = (agent: DisplayAgent) => withAgentBusy(agent.id, async () => {
+    const copy = await apiClient.createAgent({
+      name: `${agent.name} (copy)`, type: agent.type, status: 'offline', is_active: false,
+      capabilities: agent.capabilities || [], configuration: agent.configuration || {},
+    });
+    setAgents((current) => [copy as DisplayAgent, ...current]);
+    toast({ title: 'Agent duplicated', description: copy.name });
+  });
+
+  const deleteAgent = (agent: DisplayAgent) => {
+    if (!window.confirm(`Delete “${agent.name}”? This cannot be undone.`)) return;
+    void withAgentBusy(agent.id, async () => {
+      await apiClient.deleteAgent(agent.id);
+      setAgents((current) => current.filter((item) => item.id !== agent.id));
+      toast({ title: 'Agent deleted', description: agent.name });
+    });
+  };
+
+  const displayMetric = (value: number | undefined, suffix = '') =>
+    typeof value === 'number' && Number.isFinite(value) ? `${value}${suffix}` : '—';
 
   // Filter agents
   const filteredAgents = agents.filter(agent => {
@@ -241,7 +320,8 @@ export default function AgentsPage() {
                 <div className="grid gap-4 py-4">
                   <div className="grid gap-2">
                     <Label htmlFor="name">Agent Name</Label>
-                    <Input id="name" placeholder="Enter agent name" value={newName} onChange={(e) => setNewName(e.target.value)} />
+                    <Input id="name" required maxLength={200} placeholder="e.g. Research Assistant" value={newName} onChange={(e) => setNewName(e.target.value)} />
+                    <p className="text-xs text-muted-foreground">Choose a name that describes the job this agent will do.</p>
                   </div>
                   <div className="grid gap-2">
                     <Label htmlFor="type">Agent Type</Label>
@@ -260,6 +340,7 @@ export default function AgentsPage() {
                         ))}
                       </SelectContent>
                     </Select>
+                    <p className="text-xs text-muted-foreground">{agentTypeGuidance[newType as keyof typeof agentTypes]}</p>
                   </div>
                   <div className="grid gap-2">
                     <Label htmlFor="description">Description</Label>
@@ -267,18 +348,21 @@ export default function AgentsPage() {
                   </div>
                   <div className="grid gap-2">
                     <Label>Capabilities</Label>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-2" aria-describedby="capabilities-help">
                       {['task_execution', 'api_integration', 'chat', 'analysis'].map((cap) => (
-                        <Badge 
+                        <Button
                           key={cap} 
-                          variant={newCapabilities.includes(cap) ? "default" : "outline"} 
-                          className="cursor-pointer hover:bg-primary/10"
+                          type="button"
+                          size="sm"
+                          variant={newCapabilities.includes(cap) ? "default" : "outline"}
+                          aria-pressed={newCapabilities.includes(cap)}
                           onClick={() => toggleCapability(cap)}
                         >
                           {cap}
-                        </Badge>
+                        </Button>
                       ))}
                     </div>
+                    <p id="capabilities-help" className="text-xs text-muted-foreground">Select the abilities this agent should have. You can change these later.</p>
                   </div>
                   <div className="flex items-center justify-between">
                     <Label htmlFor="auto-activate">Auto-activate on creation</Label>
@@ -298,11 +382,28 @@ export default function AgentsPage() {
           </div>
         </div>
 
+        <Dialog open={Boolean(editingAgent)} onOpenChange={(open) => { if (!open && !isSavingEdit) setEditingAgent(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Edit agent</DialogTitle>
+              <DialogDescription>Update the name and description used to identify this agent.</DialogDescription>
+            </DialogHeader>
+            <div className="grid gap-4 py-2">
+              <div className="grid gap-2"><Label htmlFor="edit-agent-name">Name</Label><Input id="edit-agent-name" maxLength={200} value={editName} onChange={(event) => setEditName(event.target.value)} /></div>
+              <div className="grid gap-2"><Label htmlFor="edit-agent-description">Description</Label><Textarea id="edit-agent-description" value={editDescription} onChange={(event) => setEditDescription(event.target.value)} /></div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setEditingAgent(null)} disabled={isSavingEdit}>Cancel</Button>
+              <Button onClick={saveEdit} disabled={isSavingEdit || !editName.trim()}>{isSavingEdit ? 'Saving…' : 'Save changes'}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         {/* Stats Overview */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[
             { label: 'Total Agents', value: agents.length, icon: Bot, color: 'text-indigo-500' },
-            { label: 'Active', value: agents.filter(a => a.status === 'active').length, icon: Activity, color: 'text-green-500' },
+            { label: 'Active', value: agents.filter(a => a.is_active).length, icon: Activity, color: 'text-green-500' },
             { label: 'Processing', value: agents.filter(a => a.status === 'processing').length, icon: RefreshCw, color: 'text-blue-500' },
             { label: 'Idle', value: agents.filter(a => a.status === 'idle').length, icon: Clock, color: 'text-slate-500' },
           ].map((stat, index) => (
@@ -433,20 +534,16 @@ export default function AgentsPage() {
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
-                              <DropdownMenuItem>
-                                <Eye className="h-4 w-4 mr-2" />
-                                View Details
-                              </DropdownMenuItem>
-                              <DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => openEdit(agent)}>
                                 <Edit className="h-4 w-4 mr-2" />
                                 Edit Agent
                               </DropdownMenuItem>
-                              <DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => void duplicateAgent(agent)}>
                                 <Copy className="h-4 w-4 mr-2" />
                                 Duplicate
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
-                              <DropdownMenuItem className="text-destructive">
+                              <DropdownMenuItem className="text-destructive" onSelect={() => deleteAgent(agent)}>
                                 <Trash2 className="h-4 w-4 mr-2" />
                                 Delete
                               </DropdownMenuItem>
@@ -457,19 +554,19 @@ export default function AgentsPage() {
 
                       <CardContent className="pb-4">
                         <p className="text-sm text-muted-foreground mb-4 line-clamp-2">
-                          {agent.description}
+                          {agent.description || agent.configuration?.description || 'No description yet. Edit this agent to add its purpose.'}
                         </p>
 
                         {/* Capabilities */}
                         <div className="flex flex-wrap gap-1 mb-4">
-                          {agent.capabilities.slice(0, 3).map((cap: string) => (
+                          {(agent.capabilities || []).slice(0, 3).map((cap: string) => (
                             <Badge key={cap} variant="secondary" className="text-xs">
                               {cap}
                             </Badge>
                           ))}
-                          {agent.capabilities.length > 3 && (
+                          {(agent.capabilities || []).length > 3 && (
                             <Badge variant="outline" className="text-xs">
-                              +{agent.capabilities.length - 3}
+                              +{(agent.capabilities || []).length - 3}
                             </Badge>
                           )}
                         </div>
@@ -477,15 +574,15 @@ export default function AgentsPage() {
                         {/* Metrics */}
                         <div className="grid grid-cols-3 gap-2 text-center">
                           <div className="rounded-lg bg-muted/50 p-2">
-                            <p className="text-lg font-bold">{agent.tasks || agent.metrics?.tasks || 0}</p>
+                            <p className="text-lg font-bold">{displayMetric(agent.tasks ?? agent.metrics?.tasks)}</p>
                             <p className="text-xs text-muted-foreground">Tasks</p>
                           </div>
                           <div className="rounded-lg bg-muted/50 p-2">
-                            <p className="text-lg font-bold">{agent.performance_metrics?.success_rate || agent.metrics?.successRate || 100}%</p>
+                            <p className="text-lg font-bold">{displayMetric(agent.performance_metrics?.success_rate ?? agent.metrics?.successRate, '%')}</p>
                             <p className="text-xs text-muted-foreground">Success</p>
                           </div>
                           <div className="rounded-lg bg-muted/50 p-2">
-                            <p className="text-lg font-bold">{agent.performance_metrics?.avg_response_time || agent.metrics?.avgResponseTime || 45}ms</p>
+                            <p className="text-lg font-bold">{displayMetric(agent.performance_metrics?.avg_response_time ?? agent.metrics?.avgResponseTime, 'ms')}</p>
                             <p className="text-xs text-muted-foreground">Avg Time</p>
                           </div>
                         </div>
@@ -494,16 +591,16 @@ export default function AgentsPage() {
                       <CardFooter className="border-t pt-4 flex items-center justify-between">
                         <div className="flex items-center gap-2 text-xs text-muted-foreground">
                           <Clock className="h-3 w-3" />
-                          {agent.lastActive || (agent.updated_at ? new Date(agent.updated_at).toLocaleDateString() : 'Just now')}
+                          {agent.lastActive || (agent.updated_at ? `Updated ${new Date(agent.updated_at).toLocaleDateString()}` : 'No activity yet')}
                         </div>
-                        <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                          {agent.status === 'active' ? (
-                            <Button variant="ghost" size="sm" className="h-8">
+                        <div className="flex items-center gap-2">
+                          {agent.is_active ? (
+                            <Button variant="ghost" size="sm" className="h-8" onClick={() => void toggleAgent(agent)} disabled={busyAgentIds.includes(agent.id)}>
                               <Pause className="h-4 w-4 mr-1" />
                               Pause
                             </Button>
                           ) : (
-                            <Button variant="ghost" size="sm" className="h-8">
+                            <Button variant="ghost" size="sm" className="h-8" onClick={() => void toggleAgent(agent)} disabled={busyAgentIds.includes(agent.id)}>
                               <Play className="h-4 w-4 mr-1" />
                               Start
                             </Button>
@@ -546,27 +643,27 @@ export default function AgentsPage() {
                               <h3 className="font-semibold truncate">{agent.name}</h3>
                               {getStatusBadge(agent.status)}
                             </div>
-                            <p className="text-sm text-muted-foreground truncate">{agent.description}</p>
+                            <p className="text-sm text-muted-foreground truncate">{agent.description || agent.configuration?.description || 'No description yet'}</p>
                           </div>
 
                           <div className="hidden lg:flex items-center gap-6 text-sm">
                             <div className="text-sm">
-                              <p className="font-semibold">{agent.tasks || agent.metrics?.tasks || 0}</p>
+                              <p className="font-semibold">{displayMetric(agent.tasks ?? agent.metrics?.tasks)}</p>
                               <p className="text-xs text-muted-foreground">Tasks</p>
                             </div>
                             <div className="text-sm">
-                              <p className="font-semibold">{agent.performance_metrics?.success_rate || agent.metrics?.successRate || 100}%</p>
+                              <p className="font-semibold">{displayMetric(agent.performance_metrics?.success_rate ?? agent.metrics?.successRate, '%')}</p>
                               <p className="text-xs text-muted-foreground">Success</p>
                             </div>
                             <div className="text-sm">
-                              <p className="font-semibold">{agent.performance_metrics?.avg_response_time || agent.metrics?.avgResponseTime || 45}ms</p>
+                              <p className="font-semibold">{displayMetric(agent.performance_metrics?.avg_response_time ?? agent.metrics?.avgResponseTime, 'ms')}</p>
                               <p className="text-xs text-muted-foreground">Avg Time</p>
                             </div>
                           </div>
 
                           <div className="flex items-center gap-2">
-                            <Button variant="ghost" size="icon">
-                              {agent.status === 'active' ? (
+                            <Button variant="ghost" size="icon" aria-label={agent.is_active ? 'Pause agent' : 'Start agent'} onClick={() => void toggleAgent(agent)} disabled={busyAgentIds.includes(agent.id)}>
+                              {agent.is_active ? (
                                 <Pause className="h-4 w-4" />
                               ) : (
                                 <Play className="h-4 w-4" />
@@ -574,16 +671,15 @@ export default function AgentsPage() {
                             </Button>
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="icon">
+                                <Button variant="ghost" size="icon" aria-label={`Actions for ${agent.name}`}>
                                   <MoreVertical className="h-4 w-4" />
                                 </Button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
-                                <DropdownMenuItem>View Details</DropdownMenuItem>
-                                <DropdownMenuItem>Edit Agent</DropdownMenuItem>
-                                <DropdownMenuItem>Duplicate</DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => openEdit(agent)}>Edit Agent</DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => void duplicateAgent(agent)}>Duplicate</DropdownMenuItem>
                                 <DropdownMenuSeparator />
-                                <DropdownMenuItem className="text-destructive">Delete</DropdownMenuItem>
+                                <DropdownMenuItem className="text-destructive" onSelect={() => deleteAgent(agent)}>Delete</DropdownMenuItem>
                               </DropdownMenuContent>
                             </DropdownMenu>
                           </div>

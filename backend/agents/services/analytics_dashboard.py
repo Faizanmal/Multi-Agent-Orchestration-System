@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timedelta
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.db.models import Avg, Count, F, Q
 from django.utils import timezone
 
@@ -25,7 +26,7 @@ class AnalyticsDashboard:
     def __init__(self):
         self.performance_tracker = PerformanceTracker()
 
-    async def get_dashboard_data(
+    def get_dashboard_data(
         self,
         user_id: str | None = None,
         time_range: str = "7d",
@@ -55,21 +56,23 @@ class AnalyticsDashboard:
                     "days_included": days,
                     "user_id": user_id,
                 },
-                "overview": await self._get_system_overview(user_id, since_date),
-                "agent_metrics": await self._get_agent_metrics(user_id, since_date),
-                "task_analytics": await self._get_task_analytics(user_id, since_date),
-                "performance_trends": await self._get_performance_trends(
+                "overview": self._get_system_overview(user_id, since_date),
+                "agent_metrics": self._get_agent_metrics(user_id, since_date),
+                "task_analytics": self._get_task_analytics(user_id, since_date),
+                "performance_trends": self._get_performance_trends(
                     user_id, since_date, days
                 ),
-                "user_activity": await self._get_user_activity(user_id, since_date),
-                "system_health": await self._get_system_health(),
-                "insights": await self._generate_insights(user_id, since_date),
-                "recommendations": await self._get_recommendations(user_id, since_date),
+                "user_activity": self._get_user_activity(user_id, since_date),
+                "recent_activities": self._get_recent_activities(user_id),
+                "product_metrics": self._get_product_metrics(user_id, since_date),
+                "system_health": self._get_system_health(user_id),
+                "insights": self._generate_insights(user_id, since_date),
+                "recommendations": self._get_recommendations(user_id, since_date),
             }
 
             # Add predictions if requested
             if include_predictions:
-                dashboard_data["predictions"] = await self._get_predictive_analytics(
+                dashboard_data["predictions"] = self._get_predictive_analytics(
                     user_id, since_date
                 )
 
@@ -85,11 +88,69 @@ class AnalyticsDashboard:
                 },
             }
 
-    async def _get_system_overview(self, user_id: str, since_date: datetime) -> dict:
+    def _get_recent_activities(self, user_id: str | None) -> list[dict]:
+        """Return a small, user-scoped feed of recent task and agent events."""
+        if not user_id:
+            return []
+
+        activities = []
+        tasks = (
+            Task.objects.filter(created_by_id=user_id)
+            .select_related("assigned_agent")
+            .order_by("-created_at")[:10]
+        )
+        for task in tasks:
+            if task.status == TaskStatus.COMPLETED:
+                action, status = "Task completed", "success"
+            elif task.status == TaskStatus.FAILED:
+                action, status = "Task failed", "error"
+            elif task.status == TaskStatus.IN_PROGRESS:
+                action, status = "Task in progress", "info"
+            else:
+                action, status = "Task queued", "info"
+            activities.append(
+                {
+                    "id": f"task-{task.id}",
+                    "action": action,
+                    "agent": (
+                        task.assigned_agent.name if task.assigned_agent else task.title
+                    ),
+                    "status": status,
+                    "time": task.created_at.isoformat(),
+                    "created_at": task.created_at,
+                }
+            )
+
+        messages = (
+            Message.objects.filter(session__user_id=user_id, sender_agent__isnull=False)
+            .select_related("sender_agent")
+            .order_by("-created_at")[:10]
+        )
+        for message in messages:
+            activities.append(
+                {
+                    "id": f"message-{message.id}",
+                    "action": "Agent responded",
+                    "agent": message.sender_agent.name,
+                    "status": "success",
+                    "time": message.created_at.isoformat(),
+                    "created_at": message.created_at,
+                }
+            )
+
+        activities.sort(key=lambda activity: activity["created_at"], reverse=True)
+        return [
+            {key: value for key, value in activity.items() if key != "created_at"}
+            for activity in activities[:10]
+        ]
+
+    def _get_system_overview(self, user_id: str, since_date: datetime) -> dict:
         """Get high-level system overview metrics."""
 
         # Base queries
         agent_query = Q(is_active=True)
+        if user_id:
+            agent_query &= Q(owner_id=user_id)
         task_query = Q(created_at__gte=since_date)
         session_query = Q(created_at__gte=since_date)
         message_query = Q(created_at__gte=since_date)
@@ -130,11 +191,8 @@ class AnalyticsDashboard:
         )
 
         # Calculate success rates
-        success_rate = (
-            (task_stats["completed"] / max(task_stats["total"], 1))
-            if task_stats["total"] > 0
-            else 0
-        )
+        resolved_tasks = task_stats["completed"] + task_stats["failed"]
+        success_rate = task_stats["completed"] / max(resolved_tasks, 1)
 
         agent_utilization = (
             (
@@ -179,18 +237,22 @@ class AnalyticsDashboard:
             },
         }
 
-    async def _get_agent_metrics(self, user_id: str, since_date: datetime) -> dict:
+    def _get_agent_metrics(self, user_id: str, since_date: datetime) -> dict:
         """Get detailed agent performance metrics."""
 
         agent_metrics = {}
 
         # Get all active agents
         agents = Agent.objects.filter(is_active=True)
+        if user_id:
+            agents = agents.filter(owner_id=user_id)
 
         for agent in agents:
             # Get agent performance data
             performance_data = self.performance_tracker.get_agent_performance(
-                str(agent.id), days=(timezone.now() - since_date).days
+                str(agent.id),
+                days=(timezone.now() - since_date).days,
+                user_id=user_id,
             )
 
             # Get task counts for this agent
@@ -215,10 +277,10 @@ class AnalyticsDashboard:
                 },
                 "tasks": task_counts,
                 "performance": performance_data or {},
-                "efficiency_score": await self._calculate_agent_efficiency(
+                "efficiency_score": self._calculate_agent_efficiency(
                     agent, performance_data
                 ),
-                "last_active": await self._get_agent_last_activity(agent),
+                "last_active": self._get_agent_last_activity(agent, user_id),
             }
 
         # Calculate top performers
@@ -252,7 +314,7 @@ class AnalyticsDashboard:
             },
         }
 
-    async def _get_task_analytics(self, user_id: str, since_date: datetime) -> dict:
+    def _get_task_analytics(self, user_id: str, since_date: datetime) -> dict:
         """Get detailed task analytics and patterns."""
 
         # Base task query
@@ -268,8 +330,14 @@ class AnalyticsDashboard:
             .annotate(
                 count=Count("id"),
                 avg_duration=Avg("actual_duration"),
-                success_rate=Count("id", filter=Q(status=TaskStatus.COMPLETED))
-                / Count("id"),
+                success_rate=(
+                    Count("id", filter=Q(status=TaskStatus.COMPLETED))
+                    * 1.0
+                    / Count(
+                        "id",
+                        filter=Q(status__in=[TaskStatus.COMPLETED, TaskStatus.FAILED]),
+                    )
+                ),
             )
             .order_by("-count")
         )
@@ -283,24 +351,28 @@ class AnalyticsDashboard:
             ),
         )
 
-        # Time-based patterns (hourly distribution)
-        hourly_stats = {}
-        for hour in range(24):
-            hour_tasks = tasks.filter(created_at__hour=hour)
-            hourly_stats[hour] = {
-                "count": hour_tasks.count(),
-                "completion_rate": (
-                    hour_tasks.filter(status=TaskStatus.COMPLETED).count()
-                    / max(hour_tasks.count(), 1)
-                ),
+        # Time-based patterns (one grouped query instead of 72 count queries).
+        hourly_stats = {
+            hour: {"count": 0, "completion_rate": 0.0} for hour in range(24)
+        }
+        for item in tasks.values("created_at__hour").annotate(
+            total=Count("id"),
+            completed=Count("id", filter=Q(status=TaskStatus.COMPLETED)),
+            resolved=Count(
+                "id", filter=Q(status__in=[TaskStatus.COMPLETED, TaskStatus.FAILED])
+            ),
+        ):
+            hourly_stats[item["created_at__hour"]] = {
+                "count": item["total"],
+                "completion_rate": item["completed"] / max(item["resolved"], 1),
             }
 
         # Complexity analysis
-        complexity_analysis = await self._analyze_task_complexity(tasks)
+        complexity_analysis = self._analyze_task_complexity(tasks)
 
         # Failure analysis
         failed_tasks = tasks.filter(status=TaskStatus.FAILED)
-        failure_patterns = await self._analyze_failure_patterns(failed_tasks)
+        failure_patterns = self._analyze_failure_patterns(failed_tasks)
 
         return {
             "task_types": list(task_type_stats),
@@ -321,7 +393,7 @@ class AnalyticsDashboard:
             },
         }
 
-    async def _get_performance_trends(
+    def _get_performance_trends(
         self, user_id: str, since_date: datetime, days: int
     ) -> dict:
         """Get performance trends over time."""
@@ -352,20 +424,25 @@ class AnalyticsDashboard:
             if user_id:
                 interval_tasks = interval_tasks.filter(created_by_id=user_id)
 
-            completion_rate = interval_tasks.filter(
-                status=TaskStatus.COMPLETED
-            ).count() / max(interval_tasks.count(), 1)
+            interval_stats = interval_tasks.aggregate(
+                total=Count("id"),
+                completed=Count("id", filter=Q(status=TaskStatus.COMPLETED)),
+                failed=Count("id", filter=Q(status=TaskStatus.FAILED)),
+                avg_duration=Avg(
+                    "actual_duration", filter=Q(status=TaskStatus.COMPLETED)
+                ),
+            )
+            resolved_total = (interval_stats["completed"] or 0) + (
+                interval_stats["failed"] or 0
+            )
+            completion_rate = interval_stats["completed"] / max(resolved_total, 1)
 
             trends["task_completion_rate"].append(
                 {"date": start_date.isoformat(), "value": completion_rate}
             )
 
             # Agent efficiency: (completed / total) weighted by avg speed relative to period length
-            completed_tasks = interval_tasks.filter(status=TaskStatus.COMPLETED)
-            avg_duration = (
-                completed_tasks.aggregate(avg_time=Avg("actual_duration"))["avg_time"]
-                or 0
-            )
+            avg_duration = interval_stats["avg_duration"] or 0
             # Normalise duration: efficiency = completion_rate penalised by how slow tasks were
             # A task completing within 10 % of the interval window is considered "fast" (score 1.0)
             interval_seconds = (end_date - start_date).total_seconds()
@@ -381,21 +458,14 @@ class AnalyticsDashboard:
             )
 
             # Response times
-            avg_response_time = (
-                interval_tasks.filter(status=TaskStatus.COMPLETED).aggregate(
-                    avg_time=Avg("actual_duration")
-                )["avg_time"]
-                or 0
-            )
+            avg_response_time = interval_stats["avg_duration"] or 0
 
             trends["response_times"].append(
                 {"date": start_date.isoformat(), "value": avg_response_time}
             )
 
             # Error rates
-            error_rate = interval_tasks.filter(status=TaskStatus.FAILED).count() / max(
-                interval_tasks.count(), 1
-            )
+            error_rate = interval_stats["failed"] / max(resolved_total, 1)
 
             trends["error_rates"].append(
                 {"date": start_date.isoformat(), "value": error_rate}
@@ -419,7 +489,7 @@ class AnalyticsDashboard:
 
         return trends
 
-    async def _get_user_activity(self, user_id: str, since_date: datetime) -> dict:
+    def _get_user_activity(self, user_id: str, since_date: datetime) -> dict:
         """Get user activity patterns and statistics."""
 
         if not user_id:
@@ -436,25 +506,28 @@ class AnalyticsDashboard:
         # User tasks
         tasks = Task.objects.filter(created_by_id=user_id, **user_query.children[0])
 
-        # Activity patterns
+        # Aggregate daily and hourly activity without issuing one query per bucket.
         daily_activity = {}
         for day in range((timezone.now() - since_date).days + 1):
-            date = since_date + timedelta(days=day)
-            date_str = date.strftime("%Y-%m-%d")
+            date_str = (since_date + timedelta(days=day)).strftime("%Y-%m-%d")
+            daily_activity[date_str] = {"sessions": 0, "messages": 0, "tasks": 0}
 
-            daily_activity[date_str] = {
-                "sessions": sessions.filter(created_at__date=date.date()).count(),
-                "messages": messages.filter(created_at__date=date.date()).count(),
-                "tasks": tasks.filter(created_at__date=date.date()).count(),
-            }
+        daily_sources = (
+            ("sessions", sessions),
+            ("messages", messages),
+            ("tasks", tasks),
+        )
+        for key, queryset in daily_sources:
+            for item in queryset.values("created_at__date").annotate(count=Count("id")):
+                date_str = item["created_at__date"].strftime("%Y-%m-%d")
+                daily_activity.setdefault(
+                    date_str, {"sessions": 0, "messages": 0, "tasks": 0}
+                )[key] = item["count"]
 
-        # Most active hours
-        hourly_activity = {}
-        for hour in range(24):
-            hourly_activity[hour] = {
-                "messages": messages.filter(created_at__hour=hour).count(),
-                "tasks": tasks.filter(created_at__hour=hour).count(),
-            }
+        hourly_activity = {hour: {"messages": 0, "tasks": 0} for hour in range(24)}
+        for key, queryset in (("messages", messages), ("tasks", tasks)):
+            for item in queryset.values("created_at__hour").annotate(count=Count("id")):
+                hourly_activity[item["created_at__hour"]][key] = item["count"]
 
         return {
             "summary": {
@@ -462,26 +535,112 @@ class AnalyticsDashboard:
                 "total_messages": messages.count(),
                 "total_tasks": tasks.count(),
                 "active_days": len(
-                    [d for d in daily_activity.values() if d["sessions"] > 0]
+                    [
+                        day
+                        for day in daily_activity.values()
+                        if day["sessions"] or day["messages"] or day["tasks"]
+                    ]
                 ),
             },
             "daily_activity": daily_activity,
             "hourly_patterns": hourly_activity,
-            "engagement_score": await self._calculate_user_engagement_score(
+            "engagement_score": self._calculate_user_engagement_score(
                 user_id, since_date
             ),
         }
 
-    async def _get_system_health(self) -> dict:
-        """Get overall system health metrics."""
+    def _get_product_metrics(self, user_id: str | None, since_date: datetime) -> dict:
+        """Return first-value, reliability, failure, and repeat-usage measures."""
+        if not user_id:
+            return {}
+
+        tasks = Task.objects.filter(created_by_id=user_id)
+        completed_tasks = tasks.filter(status=TaskStatus.COMPLETED)
+        failed_tasks = tasks.filter(status=TaskStatus.FAILED).order_by("-created_at")
+        successful_runs = completed_tasks.count()
+        failed_runs = failed_tasks.count()
+        total_runs = successful_runs + failed_runs
+        first_success = (
+            completed_tasks.filter(completed_at__isnull=False)
+            .order_by("completed_at")
+            .first()
+        )
+        user_joined = (
+            User.objects.filter(pk=user_id)
+            .values_list("date_joined", flat=True)
+            .first()
+        )
+        time_to_first_success = None
+        if first_success and user_joined:
+            time_to_first_success = max(
+                0, int((first_success.completed_at - user_joined).total_seconds())
+            )
+
+        failures_by_reason = {}
+        for output_data in failed_tasks[:1000].values_list("output_data", flat=True):
+            error = output_data.get("error") if isinstance(output_data, dict) else None
+            normalized_error = str(error or "").lower()
+            if "timeout" in normalized_error or "timed out" in normalized_error:
+                reason = "Provider or task timed out"
+            elif "rate limit" in normalized_error or "429" in normalized_error:
+                reason = "Provider rate limit"
+            elif any(marker in normalized_error for marker in ("auth", "401", "403")):
+                reason = "Provider authentication or permission issue"
+            elif "not found" in normalized_error:
+                reason = "Required agent or resource not found"
+            else:
+                reason = "Other task failure"
+            failures_by_reason[reason] = failures_by_reason.get(reason, 0) + 1
+
+        active_since = timezone.now() - timedelta(days=30)
+        active_dates = set(
+            Message.objects.filter(
+                session__user_id=user_id, created_at__gte=active_since
+            ).dates("created_at", "day")
+        )
+        active_dates.update(
+            tasks.filter(created_at__gte=active_since).dates("created_at", "day")
+        )
+
+        return {
+            "time_to_first_success_seconds": time_to_first_success,
+            "first_success_at": (
+                first_success.completed_at.isoformat() if first_success else None
+            ),
+            "successful_runs": successful_runs,
+            "failed_runs": failed_runs,
+            "success_rate": successful_runs / total_runs if total_runs else None,
+            "top_failure_reasons": [
+                {"reason": reason, "count": count}
+                for reason, count in sorted(
+                    failures_by_reason.items(), key=lambda item: item[1], reverse=True
+                )[:5]
+            ],
+            "active_days_last_30d": len(active_dates),
+            "measure_since": since_date.isoformat(),
+        }
+
+    def _get_system_health(self, user_id: str | None = None) -> dict:
+        """Get health metrics scoped to this user's workspace."""
 
         # Agent health
         agent_health = {}
-        total_agents = Agent.objects.filter(is_active=True).count()
+        agents = Agent.objects.filter(is_active=True)
+        tasks = Task.objects.all()
+        sessions = Session.objects.all()
+        messages = Message.objects.all()
+        if user_id:
+            agents = agents.filter(owner_id=user_id)
+            tasks = tasks.filter(created_by_id=user_id)
+            sessions = sessions.filter(user_id=user_id)
+            messages = messages.filter(
+                Q(sender_id=user_id) | Q(session__user_id=user_id)
+            )
+
+        total_agents = agents.count()
 
         if total_agents > 0:
-            healthy_agents = Agent.objects.filter(
-                is_active=True,
+            healthy_agents = agents.filter(
                 status__in=[
                     AgentStatus.IDLE,
                     AgentStatus.ACTIVE,
@@ -495,35 +654,44 @@ class AnalyticsDashboard:
                 "health_percentage": (healthy_agents / total_agents) * 100,
             }
 
-        # Database health (simplified)
+        # Check the database instead of returning a hard-coded healthy status.
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                database_status = "healthy" if cursor.fetchone() == (1,) else "degraded"
+        except Exception:
+            logger.exception("Analytics database health check failed")
+            database_status = "degraded"
+
         db_health = {
-            "status": "healthy",  # Would include actual DB health checks
+            "status": database_status,
             "total_records": {
-                "agents": Agent.objects.count(),
-                "tasks": Task.objects.count(),
-                "sessions": Session.objects.count(),
-                "messages": Message.objects.count(),
+                "agents": agents.count(),
+                "tasks": tasks.count(),
+                "sessions": sessions.count(),
+                "messages": messages.count(),
             },
         }
 
         # Recent error tracking
-        recent_errors = Task.objects.filter(
+        recent_errors = tasks.filter(
             status=TaskStatus.FAILED,
             created_at__gte=timezone.now() - timedelta(hours=24),
         ).count()
 
         return {
-            "overall_status": "healthy" if recent_errors < 10 else "degraded",
+            "overall_status": (
+                "healthy"
+                if database_status == "healthy" and recent_errors < 10
+                else "degraded"
+            ),
             "agent_health": agent_health,
             "database_health": db_health,
             "recent_errors": recent_errors,
-            "uptime_percentage": 99.5,  # Would calculate actual uptime
             "last_updated": timezone.now().isoformat(),
         }
 
-    async def _generate_insights(
-        self, user_id: str, since_date: datetime
-    ) -> list[dict]:
+    def _generate_insights(self, user_id: str, since_date: datetime) -> list[dict]:
         """Generate intelligent insights from the analytics data."""
 
         insights = []
@@ -534,11 +702,13 @@ class AnalyticsDashboard:
                 user_tasks = Task.objects.filter(
                     created_by_id=user_id, created_at__gte=since_date
                 )
-                completion_rate = user_tasks.filter(
-                    status=TaskStatus.COMPLETED
-                ).count() / max(user_tasks.count(), 1)
+                completed_count = user_tasks.filter(status=TaskStatus.COMPLETED).count()
+                failed_count = user_tasks.filter(status=TaskStatus.FAILED).count()
+                completion_rate = completed_count / max(
+                    completed_count + failed_count, 1
+                )
 
-                if completion_rate > 0.9:
+                if completed_count + failed_count and completion_rate > 0.9:
                     insights.append(
                         {
                             "type": "positive",
@@ -549,7 +719,7 @@ class AnalyticsDashboard:
                             "actionable": False,
                         }
                     )
-                elif completion_rate < 0.7:
+                elif completed_count + failed_count and completion_rate < 0.7:
                     insights.append(
                         {
                             "type": "warning",
@@ -564,6 +734,8 @@ class AnalyticsDashboard:
 
             # Agent utilization insights
             agents = Agent.objects.filter(is_active=True)
+            if user_id:
+                agents = agents.filter(owner_id=user_id)
             if agents.exists():
                 idle_agents = agents.filter(status=AgentStatus.IDLE).count()
                 total_agents = agents.count()
@@ -589,6 +761,9 @@ class AnalyticsDashboard:
                 created_at__gte=timezone.now() - timedelta(days=14),
                 created_at__lt=timezone.now() - timedelta(days=7),
             )
+            if user_id:
+                recent_tasks = recent_tasks.filter(created_by_id=user_id)
+                older_tasks = older_tasks.filter(created_by_id=user_id)
 
             if recent_tasks.exists() and older_tasks.exists():
                 recent_success = (
@@ -617,9 +792,7 @@ class AnalyticsDashboard:
 
         return insights
 
-    async def _get_recommendations(
-        self, user_id: str, since_date: datetime
-    ) -> list[dict]:
+    def _get_recommendations(self, user_id: str, since_date: datetime) -> list[dict]:
         """Get intelligent recommendations for system optimization."""
 
         recommendations = []
@@ -627,9 +800,12 @@ class AnalyticsDashboard:
         try:
             # Agent optimization recommendations
             agent_performance = {}
-            for agent in Agent.objects.filter(is_active=True):
+            agents = Agent.objects.filter(is_active=True)
+            if user_id:
+                agents = agents.filter(owner_id=user_id)
+            for agent in agents:
                 perf = self.performance_tracker.get_agent_performance(
-                    str(agent.id), days=30
+                    str(agent.id), days=30, user_id=user_id
                 )
                 if perf:
                     agent_performance[str(agent.id)] = perf["success_rate"]
@@ -687,10 +863,11 @@ class AnalyticsDashboard:
                     )
 
             # Resource utilization recommendations
-            total_agents = Agent.objects.filter(is_active=True).count()
-            busy_agents = Agent.objects.filter(
-                is_active=True, status=AgentStatus.PROCESSING
-            ).count()
+            agents = Agent.objects.filter(is_active=True)
+            if user_id:
+                agents = agents.filter(owner_id=user_id)
+            total_agents = agents.count()
+            busy_agents = agents.filter(status=AgentStatus.PROCESSING).count()
 
             if total_agents > 0:
                 utilization_rate = busy_agents / total_agents
@@ -717,9 +894,7 @@ class AnalyticsDashboard:
 
         return recommendations
 
-    async def _get_predictive_analytics(
-        self, user_id: str, since_date: datetime
-    ) -> dict:
+    def _get_predictive_analytics(self, user_id: str, since_date: datetime) -> dict:
         """Generate predictive analytics and forecasts."""
 
         predictions = {
@@ -771,7 +946,10 @@ class AnalyticsDashboard:
 
                 # Estimate required agents (assuming each agent handles ~10 tasks/day)
                 required_agents = max(1, int(avg_predicted_tasks / 10))
-                current_agents = Agent.objects.filter(is_active=True).count()
+                agents = Agent.objects.filter(is_active=True)
+                if user_id:
+                    agents = agents.filter(owner_id=user_id)
+                current_agents = agents.count()
 
                 predictions["resource_requirements"] = {
                     "recommended_agents": required_agents,
@@ -823,7 +1001,7 @@ class AnalyticsDashboard:
 
         return range_mapping.get(time_range.lower(), 7)
 
-    async def _calculate_agent_efficiency(
+    def _calculate_agent_efficiency(
         self, agent: Agent, performance_data: dict
     ) -> float:
         """Calculate agent efficiency score."""
@@ -842,14 +1020,15 @@ class AnalyticsDashboard:
 
         return min(efficiency, 1.0)
 
-    async def _get_agent_last_activity(self, agent: Agent) -> str | None:
+    def _get_agent_last_activity(
+        self, agent: Agent, user_id: str | None = None
+    ) -> str | None:
         """Get agent's last activity timestamp."""
         try:
-            last_task = (
-                Task.objects.filter(assigned_agent=agent)
-                .order_by("-created_at")
-                .first()
-            )
+            tasks = Task.objects.filter(assigned_agent=agent)
+            if user_id:
+                tasks = tasks.filter(created_by_id=user_id)
+            last_task = tasks.order_by("-created_at").first()
             if last_task:
                 return last_task.created_at.isoformat()
         except Exception as e:  # noqa: BLE001
@@ -857,7 +1036,7 @@ class AnalyticsDashboard:
 
         return None
 
-    async def _analyze_task_complexity(self, tasks) -> dict:
+    def _analyze_task_complexity(self, tasks) -> dict:
         """Analyze task complexity patterns."""
         # Simplified complexity analysis
         complexity_scores = []
@@ -882,7 +1061,7 @@ class AnalyticsDashboard:
 
         return {}
 
-    async def _analyze_failure_patterns(self, failed_tasks) -> dict:
+    def _analyze_failure_patterns(self, failed_tasks) -> dict:
         """Analyze patterns in failed tasks."""
         patterns = {"by_type": {}, "by_agent": {}, "by_time": {}, "common_factors": []}
 
@@ -911,7 +1090,7 @@ class AnalyticsDashboard:
 
         return patterns
 
-    async def _calculate_user_engagement_score(
+    def _calculate_user_engagement_score(
         self, user_id: str, since_date: datetime
     ) -> float:
         """Calculate user engagement score."""

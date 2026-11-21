@@ -2,12 +2,12 @@
 
 from datetime import timedelta
 
-from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .collaboration_models import (
@@ -25,28 +25,71 @@ User = get_user_model()
 class CollaborationViewSet(viewsets.ViewSet):
     """Real-time collaboration features."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
+
+    @staticmethod
+    def _get_member_session(request, session_id, *, owner_only=False):
+        sessions = CollaborationSession.objects.filter(owner=request.user)
+        if not owner_only:
+            sessions = CollaborationSession.objects.filter(
+                Q(owner=request.user) | Q(members__user=request.user)
+            )
+        return sessions.distinct().get(id=session_id)
+
+    @action(detail=False, methods=["get"])
+    def list_sessions(self, request):
+        """List collaboration workspaces visible to the signed-in user."""
+        sessions = (
+            CollaborationSession.objects.filter(
+                Q(owner=request.user) | Q(members__user=request.user), is_active=True
+            )
+            .annotate(member_count=Count("members", distinct=True))
+            .distinct()
+            .order_by("-last_activity")
+        )
+        return Response(
+            {
+                "sessions": [
+                    {
+                        "session_id": str(session.id),
+                        "name": session.name,
+                        "description": session.description,
+                        "is_public": session.is_public,
+                        "owner_id": session.owner_id,
+                        "is_owner": session.owner_id == request.user.id,
+                        "member_count": session.member_count,
+                        "created_at": session.created_at.isoformat(),
+                        "last_activity": session.last_activity.isoformat(),
+                    }
+                    for session in sessions
+                ]
+            }
+        )
 
     @action(detail=False, methods=["post"])
     def create_session(self, request):
         """Create a new collaboration session."""
-        session_name = request.data.get("name", "Collaboration Session")
+        session_name = str(request.data.get("name", "Collaboration Session")).strip()
         description = request.data.get("description", "")
         is_public = request.data.get("is_public", False)
+        if not session_name or len(session_name) > 200:
+            return Response(
+                {"error": "Workspace name must be between 1 and 200 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             session = CollaborationSession.objects.create(
                 name=session_name,
                 description=description,
                 is_public=is_public,
-                owner=request.user if request.user.is_authenticated else None,
+                owner=request.user,
             )
 
             # Add owner as team member
-            if request.user.is_authenticated:
-                TeamMember.objects.create(
-                    session=session, user=request.user, role="owner", status="online"
-                )
+            TeamMember.objects.create(
+                session=session, user=request.user, role="owner", status="online"
+            )
 
             return Response(
                 {
@@ -66,7 +109,7 @@ class CollaborationViewSet(viewsets.ViewSet):
     @action(detail=True, methods=["post"])
     def invite_member(self, request, pk=None):
         """Invite a team member to the session."""
-        email = request.data.get("email")
+        email = str(request.data.get("email", "")).strip()
         role = request.data.get("role", "viewer")
         permissions = request.data.get("permissions", [])
 
@@ -74,13 +117,24 @@ class CollaborationViewSet(viewsets.ViewSet):
             return Response(
                 {"error": "Email is required"}, status=status.HTTP_400_BAD_REQUEST
             )
+        if role not in {"editor", "viewer", "commenter"}:
+            return Response(
+                {"error": "Invalid member role"}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if not isinstance(permissions, list) or not all(
+            isinstance(item, str) for item in permissions
+        ):
+            return Response(
+                {"error": "Permissions must be a list of strings"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
-            session = CollaborationSession.objects.get(id=pk)
+            session = self._get_member_session(request, pk, owner_only=True)
 
             # Check if user exists
             try:
-                user = User.objects.get(email=email)
+                user = User.objects.get(email__iexact=email)
             except User.DoesNotExist:
                 return Response(
                     {"error": "User with this email does not exist"},
@@ -93,6 +147,11 @@ class CollaborationViewSet(viewsets.ViewSet):
                     {"error": "User is already a member of this session"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            if session.members.count() >= session.max_members:
+                return Response(
+                    {"error": "This workspace has reached its member limit."},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
             # Create team member
             team_member = TeamMember.objects.create(
@@ -100,13 +159,13 @@ class CollaborationViewSet(viewsets.ViewSet):
                 user=user,
                 role=role,
                 permissions=permissions,
-                invited_by=request.user if request.user.is_authenticated else None,
+                invited_by=request.user,
             )
 
             # Log activity
             ActivityLog.objects.create(
                 session=session,
-                user=request.user if request.user.is_authenticated else user,
+                user=request.user,
                 action="member_invited",
                 details={"invited_user": user.username, "role": role},
             )
@@ -139,7 +198,7 @@ class CollaborationViewSet(viewsets.ViewSet):
     def team_members(self, request, pk=None):
         """Get all team members for a session."""
         try:
-            session = CollaborationSession.objects.get(id=pk)
+            session = self._get_member_session(request, pk)
             members = TeamMember.objects.filter(session=session).select_related("user")
 
             members_data = []
@@ -189,11 +248,11 @@ class CollaborationViewSet(viewsets.ViewSet):
             )
 
         try:
-            session = CollaborationSession.objects.get(id=pk)
+            session = self._get_member_session(request, pk)
 
             comment = Comment.objects.create(
                 session=session,
-                author=request.user if request.user.is_authenticated else None,
+                author=request.user,
                 content=content,
                 node_id=node_id,
             )
@@ -201,7 +260,7 @@ class CollaborationViewSet(viewsets.ViewSet):
             # Log activity
             ActivityLog.objects.create(
                 session=session,
-                user=request.user if request.user.is_authenticated else None,
+                user=request.user,
                 action="comment_added",
                 details={"comment_id": str(comment.id), "node_id": node_id},
             )
@@ -237,7 +296,7 @@ class CollaborationViewSet(viewsets.ViewSet):
         node_id = request.query_params.get("node_id")
 
         try:
-            session = CollaborationSession.objects.get(id=pk)
+            session = self._get_member_session(request, pk)
 
             comments = Comment.objects.filter(session=session).select_related("author")
 
@@ -284,10 +343,16 @@ class CollaborationViewSet(viewsets.ViewSet):
     @action(detail=True, methods=["get"])
     def activity(self, request, pk=None):
         """Get activity log for a session."""
-        limit = int(request.query_params.get("limit", 50))
+        try:
+            limit = max(1, min(int(request.query_params.get("limit", 50)), 100))
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "Limit must be a number between 1 and 100."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
-            session = CollaborationSession.objects.get(id=pk)
+            session = self._get_member_session(request, pk)
 
             activities = (
                 ActivityLog.objects.filter(session=session)
@@ -326,22 +391,33 @@ class CollaborationViewSet(viewsets.ViewSet):
     @action(detail=True, methods=["post"])
     def update_presence(self, request, pk=None):
         """Update user presence in the session."""
-        status = request.data.get("status", "online")  # online, away, offline
         cursor_position = request.data.get("cursor_position")
 
         try:
-            session = CollaborationSession.objects.get(id=pk)
+            session = self._get_member_session(request, pk)
 
-            if request.user.is_authenticated:
-                team_member = TeamMember.objects.filter(
-                    session=session, user=request.user
-                ).first()
+            team_member = TeamMember.objects.filter(
+                session=session, user=request.user
+            ).first()
 
-                if team_member:
-                    team_member.status = status
-                    team_member.last_active = timezone.now()
-                    team_member.cursor_position = cursor_position
-                    team_member.save()
+            if not team_member:
+                return Response(
+                    {"error": "Team membership required"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            presence_status = request.data.get("status", "online")
+            if presence_status not in {
+                choice for choice, _label in TeamMember.STATUS_CHOICES
+            }:
+                return Response(
+                    {"error": "Invalid presence status"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            team_member.status = presence_status
+            team_member.last_active = timezone.now()
+            team_member.cursor_position = cursor_position or {}
+            team_member.save(update_fields=["status", "last_active", "cursor_position"])
 
             return Response({"status": "Presence updated"})
 
@@ -358,14 +434,11 @@ class CollaborationViewSet(viewsets.ViewSet):
 class NotificationViewSet(viewsets.ViewSet):
     """Notification management for collaboration."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     @action(detail=False, methods=["get"])
     def list_notifications(self, request):
         """Get notifications for the current user."""
-        if not request.user.is_authenticated:
-            return Response({"notifications": []})
-
         notifications = Notification.objects.filter(
             recipient=request.user, created_at__gte=timezone.now() - timedelta(days=30)
         ).order_by("-created_at")[:50]
@@ -390,9 +463,7 @@ class NotificationViewSet(viewsets.ViewSet):
     def mark_read(self, request, pk=None):
         """Mark a notification as read."""
         try:
-            notification = Notification.objects.get(
-                id=pk, recipient=request.user if request.user.is_authenticated else None
-            )
+            notification = Notification.objects.get(id=pk, recipient=request.user)
             notification.read = True
             notification.save()
 

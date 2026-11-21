@@ -1,8 +1,8 @@
-from django.conf import settings
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from authentication.permissions_util import public_or_authenticated
@@ -19,8 +19,6 @@ from .services import ensure_integration_agents
 
 
 def _integration_queryset(request):
-    if settings.DEBUG and getattr(request.user, "is_anonymous", True):
-        return APIIntegration.objects.all()
     return APIIntegration.objects.filter(created_by=request.user)
 
 
@@ -28,7 +26,7 @@ class APIIntegrationListCreateView(generics.ListCreateAPIView):
     """List and create API integrations"""
 
     serializer_class = APIIntegrationSerializer
-    permission_classes = public_or_authenticated()
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def get_queryset(self):
         return _integration_queryset(self.request)
@@ -36,36 +34,17 @@ class APIIntegrationListCreateView(generics.ListCreateAPIView):
     def perform_create(self, serializer):
         auth_data = serializer.validated_data.pop("authentication", {})
 
-        from django.contrib.auth import get_user_model
-
-        User = get_user_model()
-
-        if not settings.DEBUG and self.request.user.is_authenticated:
-            created_by = self.request.user
-        else:
-            created_by, _ = User.objects.get_or_create(
-                email="default@example.com",
-                defaults={
-                    "username": "default_user",
-                    "first_name": "Default",
-                    "last_name": "User",
-                },
-            )
-
-        integration = serializer.save(created_by=created_by)
+        integration = serializer.save(created_by=self.request.user)
         integration.set_auth_data(auth_data)
-        integration.status = "active"
-        integration.save()
-
-        # Auto-provision integration parent + sub-agents
-        ensure_integration_agents(integration)
+        integration.status = "inactive"
+        integration.save(update_fields=["encrypted_auth_data", "status"])
 
 
 class APIIntegrationDetailView(generics.RetrieveUpdateDestroyAPIView):
     """Retrieve, update, delete API integration"""
 
     serializer_class = APIIntegrationSerializer
-    permission_classes = public_or_authenticated()
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def get_queryset(self):
         return _integration_queryset(self.request)
@@ -73,22 +52,38 @@ class APIIntegrationDetailView(generics.RetrieveUpdateDestroyAPIView):
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
+        previous_connection = {
+            "endpoint": instance.endpoint,
+            "method": instance.method,
+            "headers": instance.headers,
+        }
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
 
-        auth_data = serializer.validated_data.pop("authentication", {})
+        auth_was_supplied = "authentication" in serializer.validated_data
+        auth_data = serializer.validated_data.pop("authentication", None)
         self.perform_update(serializer)
 
-        if auth_data:
-            instance.set_auth_data(auth_data)
-        instance.save()
-        ensure_integration_agents(instance)
+        connection_changed = any(
+            getattr(instance, field) != value
+            for field, value in previous_connection.items()
+        )
+        update_fields = []
+        if auth_was_supplied:
+            instance.set_auth_data(auth_data or {})
+            update_fields.append("encrypted_auth_data")
+        if auth_was_supplied or connection_changed:
+            instance.status = "inactive"
+            update_fields.append("status")
+        if update_fields:
+            update_fields.append("updated_at")
+            instance.save(update_fields=update_fields)
 
         return Response(serializer.data)
 
 
 @api_view(["POST"])
-@permission_classes(public_or_authenticated())
+@permission_classes([IsAuthenticated])
 def test_integration_view(request, pk):
     """Test API integration connection with real provider."""
     integration = get_object_or_404(_integration_queryset(request), pk=pk)
@@ -96,6 +91,7 @@ def test_integration_view(request, pk):
     integration.last_tested = timezone.now()
     if result.get("status") == "success":
         integration.status = "active"
+        ensure_integration_agents(integration)
     else:
         integration.status = "error"
     integration.save(update_fields=["last_tested", "status"])
@@ -109,7 +105,7 @@ def test_integration_view(request, pk):
 
 
 @api_view(["POST"])
-@permission_classes(public_or_authenticated())
+@permission_classes([IsAuthenticated])
 def execute_integration_view(request, pk):
     """Execute a provider tool on an integration."""
     integration = get_object_or_404(_integration_queryset(request), pk=pk)
@@ -125,12 +121,14 @@ def execute_integration_view(request, pk):
 
 
 @api_view(["GET"])
-@permission_classes(public_or_authenticated())
+@permission_classes([IsAuthenticated])
 def integration_activity_view(request):
     """Real activity logs from APICallResult."""
-    qs = APICallResult.objects.select_related("integration").order_by("-timestamp")[:50]
-    if not settings.DEBUG or request.user.is_authenticated:
-        qs = qs.filter(integration__created_by=request.user)
+    qs = (
+        APICallResult.objects.select_related("integration")
+        .filter(integration__created_by=request.user)
+        .order_by("-timestamp")[:50]
+    )
     serializer = APICallResultSerializer(qs, many=True)
     return Response({"results": serializer.data})
 
@@ -145,29 +143,13 @@ class IntegrationTemplateListView(generics.ListAPIView):
 
 class ScheduledAutomationListCreateView(generics.ListCreateAPIView):
     serializer_class = ScheduledAutomationSerializer
-    permission_classes = public_or_authenticated()
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def get_queryset(self):
-        if settings.DEBUG and getattr(self.request.user, "is_anonymous", True):
-            return ScheduledAutomation.objects.all()
         return ScheduledAutomation.objects.filter(user=self.request.user)
 
     def perform_create(self, serializer):
-        from django.contrib.auth import get_user_model
-
-        User = get_user_model()
-        if settings.DEBUG and getattr(self.request.user, "is_anonymous", True):
-            user, _ = User.objects.get_or_create(
-                email="default@example.com",
-                defaults={
-                    "username": "default_user",
-                    "first_name": "Default",
-                    "last_name": "User",
-                },
-            )
-        else:
-            user = self.request.user
-        automation = serializer.save(user=user)
+        automation = serializer.save(user=self.request.user)
         from django.utils import timezone
 
         automation.next_run_at = timezone.now()
@@ -176,45 +158,28 @@ class ScheduledAutomationListCreateView(generics.ListCreateAPIView):
 
 class ScheduledAutomationDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = ScheduledAutomationSerializer
-    permission_classes = public_or_authenticated()
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def get_queryset(self):
-        if settings.DEBUG and getattr(self.request.user, "is_anonymous", True):
-            return ScheduledAutomation.objects.all()
         return ScheduledAutomation.objects.filter(user=self.request.user)
 
 
 @api_view(["POST"])
-@permission_classes(public_or_authenticated())
+@permission_classes([IsAuthenticated])
 def run_automation_now_view(request, pk):
     from django.shortcuts import get_object_or_404
 
     from .automation_runner import run_automation
 
-    qs = (
-        ScheduledAutomation.objects.all()
-        if settings.DEBUG
-        else ScheduledAutomation.objects.filter(user=request.user)
-    )
+    qs = ScheduledAutomation.objects.filter(user=request.user)
     automation = get_object_or_404(qs, pk=pk)
     result = run_automation(automation)
     return Response({"success": result.get("status") == "success", "result": result})
 
 
 @api_view(["GET"])
-@permission_classes(public_or_authenticated())
+@permission_classes([IsAuthenticated])
 def integration_tools_view(request):
-    user = request.user if request.user.is_authenticated else None
-    if settings.DEBUG and not user:
-        from django.contrib.auth import get_user_model
-
-        User = get_user_model()
-        user, _ = User.objects.get_or_create(
-            email="default@example.com",
-            defaults={
-                "username": "default_user",
-                "first_name": "Default",
-                "last_name": "User",
-            },
-        )
-    return Response({"results": IntegrationToolRegistry.all_tool_definitions(user)})
+    return Response(
+        {"results": IntegrationToolRegistry.all_tool_definitions(request.user)}
+    )

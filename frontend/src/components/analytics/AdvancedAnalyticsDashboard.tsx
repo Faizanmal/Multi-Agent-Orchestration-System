@@ -55,6 +55,7 @@ import {
   getAnalyticsInsights,
   getPerformanceMetrics,
 } from '@/lib/api'
+import { downloadCsv } from '@/lib/csv'
 
 interface MetricCard {
   title: string
@@ -289,6 +290,21 @@ const AdvancedAnalyticsDashboard: React.FC = () => {
     await loadData()
   }
 
+  const handleExport = () => {
+    const rows: Array<Array<string | number>> = [
+      ...metrics.map((metric) => ['Summary', metric.title, metric.value, `${metric.trend} trend`, timeRange]),
+      ...executionTrendData.map((point) => ['Execution', point.name, point.success, `Failures: ${point.failure}`, timeRange]),
+      ...performanceData.map((point) => ['Performance', point.name, point.duration, `CPU: ${point.cpu}%; memory: ${point.memory}%; network: ${point.network}`, timeRange]),
+      ...workflowDistribution.map((point) => ['Task type', point.name, point.value, 'Executions', timeRange]),
+      ...errorTypes.map((point) => ['Error', point.name, point.value, 'Occurrences', timeRange]),
+    ]
+    downloadCsv(
+      `advanced-analytics-${timeRange}-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Section', 'Name', 'Value', 'Details', 'Time range'],
+      rows,
+    )
+  }
+
   const MetricCard: React.FC<{ metric: MetricCard }> = ({ metric }) => (
     <Card className="hover:shadow-md transition-shadow">
       <CardContent className="p-6">
@@ -363,7 +379,7 @@ const AdvancedAnalyticsDashboard: React.FC = () => {
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           </Button>
           
-          <Button variant="outline" size="sm">
+          <Button variant="outline" size="sm" onClick={handleExport} disabled={loading || refreshing}>
             <Download className="w-4 h-4 mr-2" />
             Export
           </Button>

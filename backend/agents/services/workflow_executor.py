@@ -40,11 +40,15 @@ class VisualWorkflowExecutor:
     """
 
     def __init__(
-        self, workflow_definition: dict[str, Any], context: dict[str, Any] | None = None
+        self,
+        workflow_definition: dict[str, Any],
+        context: dict[str, Any] | None = None,
+        user=None,
     ):
         self.nodes: list[dict[str, Any]] = workflow_definition.get("nodes", [])
         self.edges: list[dict[str, Any]] = workflow_definition.get("edges", [])
         self.context = context or {}
+        self.user = user
 
         self.node_map = {node["id"]: node for node in self.nodes}
         self.outgoing_edges: dict[str, list] = {node["id"]: [] for node in self.nodes}
@@ -218,16 +222,13 @@ class VisualWorkflowExecutor:
 
         if node_type == "trigger":
             return self._execute_trigger(data)
-        if node_type == "agent":
+        if node_type in ("agent", "action"):
             return self._execute_agent(data)
         if node_type == "condition":
             return self._execute_condition(data)
         if node_type == "integration":
             return self._execute_integration(data)
-        return {
-            "status": "skipped",
-            "message": f"Unsupported node type: {node_type}",
-        }
+        raise WorkflowExecutionError(f"Unsupported workflow node type: {node_type}")
 
     def _execute_trigger(self, data: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -242,12 +243,12 @@ class VisualWorkflowExecutor:
         label = str(data.get("label", "")).lower()
         agent_type = data.get("agent_type") or data.get("agentType")
         if not agent_type:
-            if "vision" in label:
+            if data.get("nodeType") == "action" or "action" in label:
+                agent_type = "action"
+            elif "vision" in label:
                 agent_type = "vision"
             elif "reasoning" in label:
                 agent_type = "reasoning"
-            elif "action" in label:
-                agent_type = "action"
             elif "memory" in label:
                 agent_type = "memory"
             else:
@@ -268,15 +269,24 @@ class VisualWorkflowExecutor:
         context_str = json.dumps(context_payload, default=str)
 
         try:
-            return execute_agent_task.invoke(
+            result = execute_agent_task.invoke(
                 {
                     "agent_type": agent_type,
                     "task_description": task_desc,
                     "context_json": context_str,
                 }
             )
-        except Exception as e:  # noqa: BLE001
-            return {"status": "error", "error": str(e)}
+            if isinstance(result, dict) and result.get("status") == "error":
+                raise WorkflowExecutionError(
+                    result.get("error") or f"Agent step '{agent_type}' failed."
+                )
+            return result
+        except WorkflowExecutionError:
+            raise
+        except Exception as e:
+            raise WorkflowExecutionError(
+                f"Agent step '{agent_type}' failed: {e}"
+            ) from e
 
     def _execute_condition(self, data: dict[str, Any]) -> dict[str, Any]:
         expression = (
@@ -286,21 +296,15 @@ class VisualWorkflowExecutor:
             or ""
         )
         if not expression:
-            return {
-                "condition_met": True,
-                "details": "Empty condition defaults to true",
-            }
+            raise WorkflowExecutionError("Condition nodes require an expression.")
 
         try:
             met = bool(self._eval_expression(str(expression), self.context))
             return {"condition_met": met, "expression": expression, "details": "ok"}
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Condition eval failed (%s); defaulting false", e)
-            return {
-                "condition_met": False,
-                "expression": expression,
-                "error": str(e),
-            }
+        except Exception as e:
+            raise WorkflowExecutionError(
+                f"Condition expression '{expression}' failed: {e}"
+            ) from e
 
     def _eval_expression(self, expr: str, ctx: dict[str, Any]) -> Any:
         """Safe-ish eval for simple boolean/comparison expressions over context."""
@@ -360,6 +364,10 @@ class VisualWorkflowExecutor:
     def _execute_integration(self, data: dict[str, Any]) -> dict[str, Any]:
         tool_name = data.get("tool_name")
         params = data.get("params", {})
+        if not isinstance(params, dict):
+            raise WorkflowExecutionError(
+                "Integration tool parameters must be a JSON object."
+            )
 
         from .external_tools import (
             calculate,
@@ -377,7 +385,29 @@ class VisualWorkflowExecutor:
 
         if tool_name in tools:
             try:
-                return tools[tool_name].invoke(params)
-            except Exception as e:  # noqa: BLE001
-                return {"error": str(e)}
-        return {"status": "unsupported_tool", "tool": tool_name}
+                result = tools[tool_name].invoke(params)
+                if isinstance(result, dict) and (
+                    result.get("status") == "error" or result.get("error")
+                ):
+                    raise WorkflowExecutionError(
+                        result.get("error") or f"Built-in tool '{tool_name}' failed."
+                    )
+                return result
+            except Exception as e:
+                raise WorkflowExecutionError(
+                    f"Built-in tool '{tool_name}' failed: {e}"
+                ) from e
+
+        if not self.user or not getattr(self.user, "is_authenticated", False):
+            raise WorkflowExecutionError(
+                "Connect an account before running this integration tool."
+            )
+
+        from api_integrations.registry import IntegrationToolRegistry
+
+        result = IntegrationToolRegistry.execute(tool_name, params, user=self.user)
+        if result.get("status") != "success":
+            raise WorkflowExecutionError(
+                result.get("message") or f"Integration tool '{tool_name}' failed."
+            )
+        return result

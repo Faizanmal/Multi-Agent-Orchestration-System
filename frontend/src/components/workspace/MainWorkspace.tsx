@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { EnhancedAgentPanel } from '@/components/agents/EnhancedAgentPanel';
 import OrchestrationPanel from '@/components/orchestration/OrchestrationPanel';
 import TaskTemplates from '@/components/tasks/TaskTemplates';
@@ -10,9 +10,26 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { PanelLeftClose, PanelLeftOpen, MessageSquare, Users, BarChart3 } from 'lucide-react';
+import apiClient, { type AnalyticsData } from '@/lib/api';
 
 export default function MainWorkspace() {
   const [showSidebar, setShowSidebar] = useState(true);
+  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+
+  useEffect(() => {
+    let isCurrent = true;
+    apiClient.getAnalyticsDashboard('7d', false)
+      .then((result) => { if (isCurrent) setAnalytics(result); })
+      .catch(() => { if (isCurrent) setAnalytics(null); });
+    return () => { isCurrent = false; };
+  }, []);
+
+  const overview = (analytics?.overview || {}) as {
+    messages?: { total?: number };
+    tasks?: { total?: number; by_status?: { completed?: number; failed?: number }; success_rate?: number };
+    sessions?: { active?: number };
+  };
+  const resolvedTasks = (overview.tasks?.by_status?.completed || 0) + (overview.tasks?.by_status?.failed || 0);
 
   return (
     <div className="container mx-auto px-4 py-6 h-[calc(100vh-4rem)]">
@@ -75,20 +92,20 @@ export default function MainWorkspace() {
                       <CardContent>
                         <div className="space-y-4">
                           <div className="flex justify-between items-center">
-                            <span>Total Messages Processed</span>
-                            <span className="font-bold">1,247</span>
+                            <span>Messages (last 7 days)</span>
+                            <span className="font-bold">{overview.messages?.total ?? '—'}</span>
                           </div>
                           <div className="flex justify-between items-center">
-                            <span>Average Response Time</span>
-                            <span className="font-bold">185ms</span>
+                            <span>Tasks completed (last 7 days)</span>
+                            <span className="font-bold">{overview.tasks?.by_status?.completed ?? '—'}</span>
                           </div>
                           <div className="flex justify-between items-center">
-                            <span>Success Rate</span>
-                            <span className="font-bold">98.7%</span>
+                            <span>Success rate (last 7 days)</span>
+                            <span className="font-bold">{resolvedTasks > 0 && typeof overview.tasks?.success_rate === 'number' ? `${(overview.tasks.success_rate * 100).toFixed(1)}%` : '—'}</span>
                           </div>
                           <div className="flex justify-between items-center">
-                            <span>Active Sessions</span>
-                            <span className="font-bold">12</span>
+                            <span>Active sessions</span>
+                            <span className="font-bold">{overview.sessions?.active ?? '—'}</span>
                           </div>
                         </div>
                       </CardContent>

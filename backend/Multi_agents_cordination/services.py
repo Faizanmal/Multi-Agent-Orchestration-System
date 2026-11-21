@@ -497,7 +497,12 @@ class CoordinationService:
         final_answer = results.get(
             winner_name, next(iter(results.values())) if results else ""
         )
-        self._record_metric(coord_session, "competitive_winner", 0.0)
+        self._record_metric(
+            coord_session,
+            "competitive_winner_selected",
+            1.0 if winner_name else 0.0,
+            metadata={"winner": winner_name},
+        )
 
         return results, f"[Winner: {winner_name}]\n\n{final_answer}"
 
@@ -549,7 +554,9 @@ class CoordinationService:
         except Exception as e:  # noqa: BLE001
             logger.debug(f"Interaction log skipped: {e}")
 
-    def _record_metric(self, coord_session, name: str, value: float):
+    def _record_metric(
+        self, coord_session, name: str, value: float, metadata: dict | None = None
+    ):
         try:
             from .models import CoordinationMetric
 
@@ -557,6 +564,7 @@ class CoordinationService:
                 coordination_session=coord_session,
                 metric_name=name,
                 metric_value=value,
+                metadata=metadata or {},
             )
         except Exception as e:  # noqa: BLE001
             logger.debug(f"Metric record skipped: {e}")

@@ -38,6 +38,13 @@ class PluginInstallationSerializer(serializers.ModelSerializer):
     class Meta:
         model = PluginInstallation
         fields = "__all__"
+        read_only_fields = (
+            "user",
+            "usage_count",
+            "last_used",
+            "installed_at",
+            "updated_at",
+        )
 
 
 class CustomAgentPluginSerializer(serializers.ModelSerializer):
@@ -48,6 +55,12 @@ class CustomAgentPluginSerializer(serializers.ModelSerializer):
     class Meta:
         model = CustomAgentPlugin
         fields = "__all__"
+        read_only_fields = (
+            "total_invocations",
+            "success_rate",
+            "created_at",
+            "updated_at",
+        )
 
 
 class PluginReviewSerializer(serializers.ModelSerializer):

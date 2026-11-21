@@ -2,15 +2,12 @@
 
 import logging
 
-from django.contrib.auth import get_user_model
-
 from agents.models import Agent, AgentStatus
 
 from .models import APIIntegration
 from .registry import IntegrationToolRegistry
 
 logger = logging.getLogger(__name__)
-User = get_user_model()
 
 
 def ensure_integration_agents(integration: APIIntegration) -> list[Agent]:
@@ -74,14 +71,3 @@ def ensure_integration_agents(integration: APIIntegration) -> list[Agent]:
 
     logger.info("Ensured %s agents for integration %s", len(created), integration.name)
     return created
-
-
-def get_default_user():
-    return User.objects.get_or_create(
-        email="default@example.com",
-        defaults={
-            "username": "default_user",
-            "first_name": "Default",
-            "last_name": "User",
-        },
-    )[0]

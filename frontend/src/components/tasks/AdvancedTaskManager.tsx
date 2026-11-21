@@ -31,7 +31,6 @@ import {
   AlertCircle,
   Plus,
   Search,
-  MoreHorizontal,
   Edit,
   Star,
   Target,
@@ -42,13 +41,18 @@ import {
 } from 'lucide-react'
 import {
   getTasks,
+  getAgents,
   createTask,
   updateTask,
   deleteTask,
+  executeTask,
+  cancelTask,
+  type Agent as ApiAgent,
   type Task as ApiTask,
 } from '@/lib/api'
+import { axiosErrorDetail } from '@/types/api'
 
-type UiStatus = 'todo' | 'in-progress' | 'completed' | 'blocked'
+type UiStatus = 'todo' | 'in-progress' | 'completed' | 'failed' | 'cancelled'
 type UiPriority = 'low' | 'medium' | 'high' | 'urgent'
 type UiCategory = 'feature' | 'bug' | 'improvement' | 'research' | 'documentation'
 
@@ -63,9 +67,11 @@ interface Task {
   title: string
   description: string
   status: UiStatus
+  errorMessage?: string
   priority: UiPriority
   category: UiCategory
   assignee?: string
+  assignedAgentId?: string
   dueDate?: string
   createdAt: string
   updatedAt: string
@@ -81,7 +87,7 @@ interface TaskStats {
   completed: number
   inProgress: number
   todo: number
-  blocked: number
+  needsAttention: number
   completionRate: number
   avgCompletionTime: number
 }
@@ -95,29 +101,14 @@ function mapApiStatusToUi(status: string): UiStatus {
     case 'completed':
       return 'completed'
     case 'failed':
+      return 'failed'
     case 'cancelled':
-      return 'blocked'
+      return 'cancelled'
     case 'todo':
     case 'in-progress':
-    case 'blocked':
       return status
     default:
       return 'todo'
-  }
-}
-
-function mapUiStatusToApi(status: UiStatus): ApiTask['status'] {
-  switch (status) {
-    case 'todo':
-      return 'pending'
-    case 'in-progress':
-      return 'in_progress'
-    case 'completed':
-      return 'completed'
-    case 'blocked':
-      return 'failed'
-    default:
-      return 'pending'
   }
 }
 
@@ -136,7 +127,7 @@ function mapApiPriorityToUi(priority: unknown): UiPriority {
   return 'medium'
 }
 
-function mapUiPriorityToApi(priority: UiPriority): string {
+function mapUiPriorityToApi(priority: UiPriority): ApiTask['priority'] {
   switch (priority) {
     case 'medium':
       return 'normal'
@@ -152,6 +143,9 @@ function mapApiTaskToUi(raw: ApiTask & Record<string, unknown>): Task {
   else if (agent && typeof agent === 'object' && 'name' in agent) {
     assignee = String((agent as { name: string }).name)
   }
+  const assignedAgentId = agent && typeof agent === 'object' && 'id' in agent
+    ? String((agent as { id: string }).id)
+    : typeof raw.assigned_agent_id === 'string' ? raw.assigned_agent_id : undefined
 
   const subtasksRaw = Array.isArray(raw.subtasks) ? raw.subtasks : []
   const subtasks: SubTask[] = subtasksRaw.map((st: Record<string, unknown>, i: number) => ({
@@ -160,14 +154,14 @@ function mapApiTaskToUi(raw: ApiTask & Record<string, unknown>): Task {
     completed: st.status === 'completed' || st.completed === true,
   }))
 
-  const durationSec =
-    typeof raw.duration === 'number'
-      ? raw.duration
-      : typeof raw.estimated_duration === 'number'
-        ? raw.estimated_duration
-        : undefined
+  const estimatedSec = typeof raw.estimated_duration === 'number' ? raw.estimated_duration : undefined
+  const outputData = raw.output_data && typeof raw.output_data === 'object'
+    ? raw.output_data as Record<string, unknown>
+    : {}
   const actualSec =
-    typeof raw.actual_duration === 'number' ? raw.actual_duration : undefined
+    typeof raw.actual_duration === 'number'
+      ? raw.actual_duration
+      : typeof raw.duration === 'number' ? raw.duration : undefined
 
   const categoryRaw = String(raw.task_type || raw.category || 'feature').toLowerCase()
   const category = (
@@ -188,15 +182,17 @@ function mapApiTaskToUi(raw: ApiTask & Record<string, unknown>): Task {
     title: raw.title || 'Untitled',
     description: raw.description || '',
     status: mapApiStatusToUi(String(raw.status)),
+    errorMessage: typeof outputData.error === 'string' ? outputData.error : undefined,
     priority: mapApiPriorityToUi(raw.priority),
     category,
     assignee,
-    dueDate: raw.completed_at ? undefined : undefined,
+    assignedAgentId,
+    dueDate: undefined,
     createdAt: String(raw.created_at || new Date().toISOString()),
     updatedAt: String(raw.updated_at || raw.created_at || new Date().toISOString()),
     tags,
     subtasks,
-    estimatedHours: durationSec ? Math.max(1, Math.round(durationSec / 3600)) : 8,
+    estimatedHours: estimatedSec ? Math.max(1, Math.round(estimatedSec / 3600)) : 8,
     actualHours: actualSec ? Math.round((actualSec / 3600) * 10) / 10 : undefined,
     dependencies: [],
   }
@@ -204,14 +200,17 @@ function mapApiTaskToUi(raw: ApiTask & Record<string, unknown>): Task {
 
 const AdvancedTaskManager: React.FC = () => {
   const [tasks, setTasks] = useState<Task[]>([])
+  const [availableAgents, setAvailableAgents] = useState<ApiAgent[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [activeTaskActionId, setActiveTaskActionId] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [priorityFilter, setPriorityFilter] = useState<string>('all')
   const [assigneeFilter, setAssigneeFilter] = useState<string>('all')
   const [showCreateDialog, setShowCreateDialog] = useState(false)
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const [newTask, setNewTask] = useState<Partial<Task>>({
     title: '',
     description: '',
@@ -223,22 +222,50 @@ const AdvancedTaskManager: React.FC = () => {
 
   const loadTasks = useCallback(async () => {
     try {
-      setLoading(true)
-      setError(null)
       const res = await getTasks()
       const results = (res.results || []) as Array<ApiTask & Record<string, unknown>>
       setTasks(results.map(mapApiTaskToUi))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load tasks')
-      setTasks([])
     } finally {
       setLoading(false)
     }
   }, [])
 
+  const hasInProgressTasks = tasks.some((task) => task.status === 'in-progress')
+
   useEffect(() => {
-    setTimeout(() => { loadTasks() }, 0)
-  }, [loadTasks])
+    if (!hasInProgressTasks) return
+    const interval = window.setInterval(() => { void loadTasks() }, 2500)
+    return () => window.clearInterval(interval)
+  }, [hasInProgressTasks, loadTasks])
+
+  useEffect(() => {
+    let cancelled = false
+    getTasks()
+      .then((res) => {
+        const results = (res.results || []) as Array<ApiTask & Record<string, unknown>>
+        if (!cancelled) setTasks(results.map(mapApiTaskToUi))
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to load tasks')
+          setTasks([])
+        }
+      })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    getAgents().then((response) => {
+      if (!cancelled) setAvailableAgents((response.results || []).filter((agent) => agent.is_active))
+    }).catch(() => {
+      if (!cancelled) setAvailableAgents([])
+    })
+    return () => { cancelled = true }
+  }, [])
 
   const filteredTasks = tasks.filter(task => {
     const matchesSearch = task.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -259,7 +286,7 @@ const AdvancedTaskManager: React.FC = () => {
     completed: tasks.filter(t => t.status === 'completed').length,
     inProgress: tasks.filter(t => t.status === 'in-progress').length,
     todo: tasks.filter(t => t.status === 'todo').length,
-    blocked: tasks.filter(t => t.status === 'blocked').length,
+    needsAttention: tasks.filter(t => t.status === 'failed' || t.status === 'cancelled').length,
     completionRate: tasks.length
       ? (tasks.filter(t => t.status === 'completed').length / tasks.length) * 100
       : 0,
@@ -284,7 +311,8 @@ const AdvancedTaskManager: React.FC = () => {
     switch (status) {
       case 'completed': return 'bg-green-100 text-green-800'
       case 'in-progress': return 'bg-blue-100 text-blue-800'
-      case 'blocked': return 'bg-red-100 text-red-800'
+      case 'failed': return 'bg-red-100 text-red-800'
+      case 'cancelled': return 'bg-gray-100 text-gray-700'
       case 'todo': return 'bg-gray-100 text-gray-800'
       default: return 'bg-gray-100 text-gray-800'
     }
@@ -302,16 +330,32 @@ const AdvancedTaskManager: React.FC = () => {
   }
 
   const handleCreateTask = useCallback(async () => {
+    const title = newTask.title?.trim()
+    if (!title) {
+      setError('A task title is required.')
+      return
+    }
+
+    const payload: Partial<ApiTask> = {
+      title,
+      description: newTask.description?.trim() || '',
+      task_type: newTask.category || 'feature',
+      priority: mapUiPriorityToApi(newTask.priority || 'medium'),
+      estimated_duration: Math.max(1, Math.round((newTask.estimatedHours || 8) * 3600)),
+      assigned_agent_id: newTask.assignedAgentId || null,
+    }
+
     try {
       setSaving(true)
       setError(null)
-      const created = await createTask({
-        title: newTask.title || 'New Task',
-        description: newTask.description || '',
-        status: 'pending',
-        priority: mapUiPriorityToApi(newTask.priority || 'medium') as unknown as number,
-      } as Partial<ApiTask>)
-      setTasks(prev => [...prev, mapApiTaskToUi(created as ApiTask & Record<string, unknown>)])
+      if (editingTaskId) {
+        const updated = await updateTask(editingTaskId, payload)
+        const mapped = mapApiTaskToUi(updated as ApiTask & Record<string, unknown>)
+        setTasks(prev => prev.map(task => task.id === editingTaskId ? mapped : task))
+      } else {
+        const created = await createTask({ ...payload, status: 'pending' })
+        setTasks(prev => [...prev, mapApiTaskToUi(created as ApiTask & Record<string, unknown>)])
+      }
       setNewTask({
         title: '',
         description: '',
@@ -320,28 +364,70 @@ const AdvancedTaskManager: React.FC = () => {
         estimatedHours: 8,
         tags: []
       })
+      setEditingTaskId(null)
       setShowCreateDialog(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create task')
+      setError(err instanceof Error ? err.message : 'Failed to save task')
     } finally {
       setSaving(false)
     }
-  }, [newTask])
+  }, [newTask, editingTaskId])
 
-  const handleUpdateTaskStatus = useCallback(async (taskId: string, newStatus: Task['status']) => {
-    const previous = tasks
-    setTasks(prev => prev.map(task =>
-      task.id === taskId
-        ? { ...task, status: newStatus, updatedAt: new Date().toISOString() }
-        : task
-    ))
+  const openCreateTask = () => {
+    setEditingTaskId(null)
+    setError(null)
+    setNewTask({ title: '', description: '', priority: 'medium', category: 'feature', estimatedHours: 8, tags: [] })
+    setShowCreateDialog(true)
+  }
+
+  const openEditTask = (task: Task) => {
+    setEditingTaskId(task.id)
+    setError(null)
+    setNewTask({
+      title: task.title,
+      description: task.description,
+      priority: task.priority,
+      category: task.category,
+      assignedAgentId: task.assignedAgentId,
+      estimatedHours: task.estimatedHours,
+      tags: task.tags,
+    })
+    setShowCreateDialog(true)
+  }
+
+  const handleTaskAction = useCallback(async (task: Task) => {
+    if (activeTaskActionId) return
+    setActiveTaskActionId(task.id)
+    setError(null)
     try {
-      await updateTask(taskId, { status: mapUiStatusToApi(newStatus) })
+      if (task.status === 'in-progress') {
+        await cancelTask(task.id)
+        setTasks((current) => current.map((item) => item.id === task.id
+          ? { ...item, status: 'cancelled', updatedAt: new Date().toISOString() }
+          : item))
+        return
+      }
+      if (!task.assignedAgentId) {
+        setError(`Assign an active agent to “${task.title}” before starting it.`)
+        return
+      }
+      if (task.status === 'failed' || task.status === 'cancelled') {
+        await updateTask(task.id, { status: 'pending' })
+      }
+      const result = await executeTask(task.id)
+      const mapped = mapApiTaskToUi(result as ApiTask & Record<string, unknown>)
+      setTasks((current) => current.map((item) => item.id === task.id ? mapped : item))
+      if (mapped.status === 'failed') {
+        const output = result.output_data as Record<string, unknown> | undefined
+        setError(String(output?.error || `Task “${task.title}” failed. Review the agent and task details before retrying.`))
+      }
     } catch (err) {
-      setTasks(previous)
-      setError(err instanceof Error ? err.message : 'Failed to update task')
+      setError(axiosErrorDetail(err) || (err instanceof Error ? err.message : 'Could not run this task.'))
+      await loadTasks()
+    } finally {
+      setActiveTaskActionId(null)
     }
-  }, [tasks])
+  }, [activeTaskActionId, loadTasks])
 
   const handleDeleteTask = useCallback(async (taskId: string) => {
     const previous = tasks
@@ -360,7 +446,7 @@ const AdvancedTaskManager: React.FC = () => {
     const progress = totalSubtasks > 0 ? (completedSubtasks / totalSubtasks) * 100 : 0
 
     return (
-      <Card className="hover:shadow-md transition-shadow cursor-pointer">
+      <Card className="hover:shadow-md transition-shadow">
         <CardHeader className="pb-2">
           <div className="flex items-start justify-between">
             <div className="flex items-center space-x-2">
@@ -383,6 +469,12 @@ const AdvancedTaskManager: React.FC = () => {
           <p className="text-sm text-muted-foreground line-clamp-2">
             {task.description}
           </p>
+
+          {task.status === 'failed' && task.errorMessage && (
+            <p role="alert" className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+              {task.errorMessage}
+            </p>
+          )}
           
           {totalSubtasks > 0 && (
             <div className="space-y-1">
@@ -414,9 +506,6 @@ const AdvancedTaskManager: React.FC = () => {
               </div>
             </div>
             
-            <Button variant="ghost" size="sm">
-              <MoreHorizontal className="w-4 h-4" />
-            </Button>
           </div>
           
           {task.tags.length > 0 && (
@@ -439,14 +528,14 @@ const AdvancedTaskManager: React.FC = () => {
               <Button 
                 size="sm" 
                 variant="outline"
-                onClick={() => handleUpdateTaskStatus(task.id, 
-                  task.status === 'todo' ? 'in-progress' : 'completed'
-                )}
+                disabled={activeTaskActionId !== null || (task.status !== 'in-progress' && !task.assignedAgentId)}
+                onClick={() => void handleTaskAction(task)}
               >
-                {task.status === 'todo' ? 'Start' : 'Complete'}
+                {activeTaskActionId === task.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                {task.status === 'in-progress' ? 'Cancel' : task.status === 'todo' ? 'Run task' : 'Retry task'}
               </Button>
             )}
-            <Button size="sm" variant="ghost">
+            <Button size="sm" variant="ghost" aria-label={`Edit ${task.title}`} onClick={() => openEditTask(task)}>
               <Edit className="w-4 h-4" />
             </Button>
             <Button
@@ -473,7 +562,7 @@ const AdvancedTaskManager: React.FC = () => {
           </p>
         </div>
         
-        <Button onClick={() => setShowCreateDialog(true)}>
+        <Button onClick={openCreateTask}>
           <Plus className="w-4 h-4 mr-2" />
           New Task
         </Button>
@@ -484,7 +573,7 @@ const AdvancedTaskManager: React.FC = () => {
           <CardContent className="flex items-center gap-3 p-4 text-sm text-destructive">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
-            <Button variant="outline" size="sm" className="ml-auto" onClick={loadTasks}>
+            <Button variant="outline" size="sm" className="ml-auto" onClick={() => { setError(null); void loadTasks() }}>
               Retry
             </Button>
           </CardContent>
@@ -545,8 +634,8 @@ const AdvancedTaskManager: React.FC = () => {
             <div className="flex items-center space-x-2">
               <AlertCircle className="w-4 h-4 text-red-500" />
               <div>
-                <p className="text-sm text-muted-foreground">Blocked</p>
-                <p className="text-2xl font-bold">{taskStats.blocked}</p>
+                <p className="text-sm text-muted-foreground">Needs Attention</p>
+                <p className="text-2xl font-bold">{taskStats.needsAttention}</p>
               </div>
             </div>
           </CardContent>
@@ -585,7 +674,8 @@ const AdvancedTaskManager: React.FC = () => {
             <SelectItem value="todo">Todo</SelectItem>
             <SelectItem value="in-progress">In Progress</SelectItem>
             <SelectItem value="completed">Completed</SelectItem>
-            <SelectItem value="blocked">Blocked</SelectItem>
+            <SelectItem value="failed">Failed</SelectItem>
+            <SelectItem value="cancelled">Cancelled</SelectItem>
           </SelectContent>
         </Select>
         
@@ -636,19 +726,25 @@ const AdvancedTaskManager: React.FC = () => {
         </div>
       )}
 
-      <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
+      <Dialog open={showCreateDialog} onOpenChange={(open) => {
+        setShowCreateDialog(open)
+        if (!open && !saving) setEditingTaskId(null)
+      }}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Create New Task</DialogTitle>
+            <DialogTitle>{editingTaskId ? 'Edit Task' : 'Create New Task'}</DialogTitle>
             <DialogDescription>
-              Add a new task to your project workflow
+              {editingTaskId ? 'Update this task in your workflow' : 'Add a task to your workflow'}
             </DialogDescription>
           </DialogHeader>
+
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           
           <div className="space-y-4">
             <div>
-              <label className="text-sm font-medium">Task Title</label>
+                <label htmlFor="task-title" className="text-sm font-medium">Task Title</label>
               <Input
+                  id="task-title"
                 placeholder="Enter task title..."
                 value={newTask.title}
                 onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
@@ -656,23 +752,39 @@ const AdvancedTaskManager: React.FC = () => {
             </div>
             
             <div>
-              <label className="text-sm font-medium">Description</label>
+                <label htmlFor="task-description" className="text-sm font-medium">Description</label>
               <Textarea
+                  id="task-description"
                 placeholder="Describe the task..."
                 rows={3}
                 value={newTask.description}
                 onChange={(e) => setNewTask({ ...newTask, description: e.target.value })}
               />
             </div>
+
+            <div>
+              <label htmlFor="task-agent" className="text-sm font-medium">Assigned agent</label>
+              <Select
+                value={newTask.assignedAgentId || 'unassigned'}
+                onValueChange={(value) => setNewTask({ ...newTask, assignedAgentId: value === 'unassigned' ? undefined : value })}
+              >
+                <SelectTrigger id="task-agent"><SelectValue placeholder="Choose an active agent" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unassigned">Unassigned</SelectItem>
+                  {availableAgents.map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {availableAgents.length === 0 && <p className="mt-1 text-xs text-muted-foreground">Create and activate an agent before running tasks.</p>}
+            </div>
             
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="text-sm font-medium">Priority</label>
+                <label htmlFor="task-priority" className="text-sm font-medium">Priority</label>
                 <Select 
                   value={newTask.priority} 
                   onValueChange={(value: Task['priority']) => setNewTask({ ...newTask, priority: value })}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="task-priority">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -685,12 +797,12 @@ const AdvancedTaskManager: React.FC = () => {
               </div>
               
               <div>
-                <label className="text-sm font-medium">Category</label>
+                <label htmlFor="task-category" className="text-sm font-medium">Category</label>
                 <Select 
                   value={newTask.category} 
                   onValueChange={(value: Task['category']) => setNewTask({ ...newTask, category: value })}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="task-category">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -705,9 +817,12 @@ const AdvancedTaskManager: React.FC = () => {
             </div>
             
             <div>
-              <label className="text-sm font-medium">Estimated Hours</label>
+              <label htmlFor="task-estimated-hours" className="text-sm font-medium">Estimated Hours</label>
               <Input
+                id="task-estimated-hours"
                 type="number"
+                min={1}
+                max={10000}
                 placeholder="8"
                 value={newTask.estimatedHours}
                 onChange={(e) => setNewTask({ ...newTask, estimatedHours: parseInt(e.target.value) || 8 })}
@@ -716,17 +831,17 @@ const AdvancedTaskManager: React.FC = () => {
           </div>
           
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowCreateDialog(false)}>
+            <Button variant="outline" onClick={() => { setShowCreateDialog(false); setEditingTaskId(null) }} disabled={saving}>
               Cancel
             </Button>
-            <Button onClick={handleCreateTask} disabled={saving}>
+            <Button onClick={handleCreateTask} disabled={saving || !(newTask.title || '').trim()}>
               {saving ? (
                 <>
                   <Loader2 className="w-4 h-4 mr-2 animate-spin" />
                   Creating...
                 </>
               ) : (
-                'Create Task'
+                editingTaskId ? 'Save Changes' : 'Create Task'
               )}
             </Button>
           </DialogFooter>

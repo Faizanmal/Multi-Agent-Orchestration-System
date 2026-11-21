@@ -146,12 +146,12 @@ const MultiModalProcessor: React.FC = () => {
 
   const getFileType = (file: File): 'text' | 'image' | 'audio' | 'video' | 'document' => {
     const type = file.type
-    if (type.startsWith('text/') || file.name.endsWith('.txt')) return 'text'
+    const filename = file.name.toLowerCase()
+    if (type.startsWith('text/') || filename.endsWith('.txt')) return 'text'
     if (type.startsWith('image/')) return 'image'
     if (type.startsWith('audio/')) return 'audio'
     if (type.startsWith('video/')) return 'video'
-    if (type === 'application/pdf' || file.name.endsWith('.pdf') ||
-        file.name.endsWith('.doc') || file.name.endsWith('.docx')) return 'document'
+    if (type === 'application/pdf' || filename.endsWith('.pdf') || filename.endsWith('.docx')) return 'document'
     return 'document'
   }
 
@@ -187,7 +187,6 @@ const MultiModalProcessor: React.FC = () => {
       'audio/*': ['.wav', '.mp3', '.m4a', '.flac', '.ogg'],
       'video/*': ['.mp4', '.avi', '.mov', '.mkv', '.wmv'],
       'application/pdf': ['.pdf'],
-      'application/msword': ['.doc'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
     }
   })

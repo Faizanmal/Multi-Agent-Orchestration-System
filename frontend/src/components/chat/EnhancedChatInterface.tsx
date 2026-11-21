@@ -61,14 +61,12 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
         return acc;
       }, []);
       
-      console.log('📋 Filtered sessions:', uniqueSessions.length, 'from', sessionsResponse.results.length);
       return uniqueSessions;
     })();
   
   // Create a default session if none exist
   useEffect(() => {
     if (sessionsResponse && sessionsResponse.results.length === 0 && !createSessionMutation.isPending) {
-      console.log('🚀 No sessions found, creating default session...');
       createSessionMutation.mutate({ name: `Chat Session ${new Date().toLocaleString()}` });
     }
   }, [sessionsResponse, createSessionMutation]);
@@ -82,11 +80,9 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
   // Update current session when sessions are loaded
   useEffect(() => {
     if (!currentSessionId && sessions.length > 0) {
-      console.log('🎯 Setting current session to first available:', sessions[0].id);
       setTimeout(() => { setCurrentSessionId(sessions[0].id); }, 0)
     } else if (currentSessionId && !sessions.find(s => s.id === currentSessionId) && sessions.length > 0) {
       // If current session doesn't exist anymore, switch to first available
-      console.log('🔄 Current session not found, switching to:', sessions[0].id);
       setTimeout(() => {
           setCurrentSessionId(sessions[0].id);
         }, 0)
@@ -109,7 +105,7 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
   // Auto scroll to bottom
   const scrollToBottom = useCallback(() => {
     if (isAutoScroll) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
     }
   }, [isAutoScroll]);
 
@@ -129,20 +125,11 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
 
   // Debug logging for messages and sessions
   useEffect(() => {
-    console.log('🔄 Sessions updated:', sessions.length);
-    console.log('📨 WebSocket messages:', wsMessages.length);
-    console.log('📡 API messages:', apiMessages.length);
-    console.log('📋 All messages:', allMessages.length);
-    console.log('🎯 Current session:', currentSessionId);
-    console.log('🌐 Connection status:', connectionStatus, 'isConnected:', isConnected);
   }, [sessions.length, wsMessages.length, apiMessages.length, allMessages.length, currentSessionId, connectionStatus, isConnected]);
 
   const handleSendMessage = async (content: string) => {
     if (!content.trim()) return;
     
-    console.log('📤 Sending message:', content.trim());
-    console.log('🎯 Current session ID:', currentSessionId);
-    console.log('🌐 Connection status:', connectionStatus, 'isConnected:', isConnected);
     
     if (!currentSessionId || currentSessionId === 'initializing...') {
       toast({
@@ -156,12 +143,9 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
     try {
       // Send via WebSocket first (real-time) if connected
       if (isConnected) {
-        console.log('� Sending via WebSocket:', content);
         wsSendMessage(content.trim());
       } else {
         // Fallback to HTTP API - this should always work
-        console.log('🌐 Sending via HTTP API:', content);
-        console.log('🔗 Session ID for API call:', currentSessionId);
         
         await sendMessageMutation.mutateAsync({
           sessionId: currentSessionId,
@@ -196,9 +180,6 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
   };
 
   const handleDeleteSession = async (sessionId: string) => {
-    console.log('🗑️ Attempting to delete session:', sessionId);
-    console.log('📋 Available sessions:', sessions.length);
-    console.log('🎯 Current session:', currentSessionId);
     
     if (!sessionId || sessionId === 'initializing...') {
       toast({
@@ -219,14 +200,12 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
     }
 
     try {
-      console.log('🚀 Calling delete mutation for session:', sessionId);
       await deleteSessionMutation.mutateAsync(sessionId);
       
       // If deleting current session, switch to another session
       if (sessionId === currentSessionId) {
         const remainingSession = sessions.find(s => s.id !== sessionId);
         if (remainingSession) {
-          console.log('🔄 Switching to remaining session:', remainingSession.id);
           setCurrentSessionId(remainingSession.id);
           clearWsMessages();
         }
@@ -346,7 +325,6 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
                   size="sm"
                   onClick={(e) => {
                     e.stopPropagation();
-                    console.log('🖱️ Delete button clicked for session:', currentSessionId);
                     if (currentSessionId && currentSessionId !== 'initializing...') {
                       handleDeleteSession(currentSessionId);
                     }
@@ -385,7 +363,6 @@ export function EnhancedChatInterface({ className, defaultSessionId }: EnhancedC
                   variant="outline"
                   size="sm"
                   onClick={() => {
-                    console.log('🚀 Manually creating session...');
                     createSessionMutation.mutate({ name: `Chat Session ${new Date().toLocaleString()}` });
                   }}
                   disabled={createSessionMutation.isPending}

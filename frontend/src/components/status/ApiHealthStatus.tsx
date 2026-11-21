@@ -54,21 +54,21 @@ export function ApiHealthStatus({ className }: ApiHealthStatusProps) {
           
           {error && (
             <div className="text-xs text-red-600">
-              <p>Error: {error.message}</p>
-              <p className="mt-1">Please ensure the backend is running on port 8000</p>
+              <p>{error.message}</p>
+              <p className="mt-1">Check your connection and backend configuration, then retry.</p>
             </div>
           )}
           
           <div className="flex items-center justify-between text-xs">
-            <span className="text-muted-foreground">
-              API: {process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000' || 'http://127.0.0.1:8000'}
-            </span>
+            <span className="text-muted-foreground">Backend API</span>
             <Button
               variant="ghost"
               size="sm"
               onClick={() => refetch()}
               disabled={isLoading}
               className="h-6 px-2"
+              aria-label="Check backend connection again"
+              title="Retry health check"
             >
               <RefreshCw className={`h-3 w-3 ${isLoading ? 'animate-spin' : ''}`} />
             </Button>

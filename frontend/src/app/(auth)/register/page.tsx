@@ -587,25 +587,19 @@ export default function RegisterPage() {
             className="text-center"
           >
             <h2 className="text-4xl font-bold mb-6">
-              Join 10,000+ teams using MultiAgent AI
+              Build your AI workspace
             </h2>
             <p className="text-xl text-white/70 mb-12 max-w-md mx-auto">
-              Build intelligent workflows, automate tasks, and scale your operations with AI agents.
+              Create agents, connect workflows, and track task outcomes from one workspace.
             </p>
 
-            {/* Testimonial */}
             <div className="glass-morphism rounded-2xl p-6 max-w-md mx-auto">
-              <p className="text-lg mb-4">
-                &ldquo;MultiAgent AI transformed how we handle customer support. 
-                Our response time dropped by 80%.&rdquo;
-              </p>
-              <div className="flex items-center gap-3">
-                <div className="h-10 w-10 rounded-full bg-white/20" />
-                <div className="text-left">
-                  <p className="font-semibold">Sarah Chen</p>
-                  <p className="text-sm text-white/60">CTO, TechCorp</p>
-                </div>
-              </div>
+              <p className="text-sm font-semibold mb-3">Start with the basics</p>
+              <ul className="space-y-2 text-left text-sm text-white/80">
+                <li>• Create a specialized agent for a clear task</li>
+                <li>• Try it in a saved chat session</li>
+                <li>• Turn repeatable work into a workflow</li>
+              </ul>
             </div>
           </motion.div>
         </div>

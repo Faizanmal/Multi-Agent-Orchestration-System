@@ -86,11 +86,14 @@ export function ModernDashboard() {
           className="text-center space-y-4"
         >
           <h1 className="text-4xl md:text-5xl font-bold text-gradient">
-            Performance Dashboard
+            Dashboard Preview
           </h1>
           <p className="text-lg text-gray-600 dark:text-gray-400 max-w-2xl mx-auto">
-            Real-time insights into your multi-agent system performance
+            Example metrics from a sample workspace. Your dashboard shows data from your own agents and workflows after you sign in.
           </p>
+          <span className="inline-flex items-center rounded-full border border-indigo-500/20 bg-indigo-500/10 px-3 py-1 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+            Preview · sample data
+          </span>
         </motion.div>
 
         {/* Stats Grid */}

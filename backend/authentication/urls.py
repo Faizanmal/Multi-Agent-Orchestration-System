@@ -49,6 +49,11 @@ from .views import (
     logout_view,
     reset_password_view,
 )
+from .workspace_views import (
+    list_workspaces_view,
+    select_workspace_view,
+    workspace_admin_gate_view,
+)
 
 app_name = "authentication"
 
@@ -95,6 +100,14 @@ urlpatterns = [
     path("me/", me_view, name="me"),
     path("profile/update/", update_profile_view, name="profile_update"),
     path("account/", delete_account_view, name="delete_account"),
+    # Workspaces (authorized memberships only)
+    path("workspaces/", list_workspaces_view, name="workspaces_list"),
+    path("workspaces/select/", select_workspace_view, name="workspaces_select"),
+    path(
+        "workspaces/admin-gate/",
+        workspace_admin_gate_view,
+        name="workspaces_admin_gate",
+    ),
     # Sessions
     path("sessions/list/", list_sessions_view, name="sessions_list"),
     path(

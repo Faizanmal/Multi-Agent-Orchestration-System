@@ -202,7 +202,7 @@ export function ApiConnectionTest() {
                 )}
               </div>
               <div className="text-xs text-muted-foreground mt-2">
-                Make sure the Django backend is running on {process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000' || 'http://127.0.0.1:8000'}
+                Check that the backend is available at {process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'}
               </div>
             </div>
           )}

@@ -22,6 +22,52 @@ class Migration(migrations.Migration):
             name="workflowlock",
             unique_together=None,
         ),
+        # SQLite remakes tables on RemoveField; drop indexes that reference
+        # fields being removed first or recreate fails with FieldDoesNotExist.
+        migrations.RemoveIndex(
+            model_name="changelog",
+            name="agents_chan_session_841ff5_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="changelog",
+            name="agents_chan_user_id_339bab_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="activitylog",
+            name="agents_acti_session_c6ea47_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="activitylog",
+            name="agents_acti_user_id_8edff3_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="comment",
+            name="agents_comm_session_11d539_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="comment",
+            name="agents_comm_author__7affd3_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="notification",
+            name="agents_noti_recipie_d5b962_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="teammember",
+            name="agents_team_session_c778e1_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="teammember",
+            name="agents_team_user_id_b1a7ee_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="workflowlock",
+            name="agents_work_session_d960a2_idx",
+        ),
+        migrations.RemoveIndex(
+            model_name="collaborationsession",
+            name="agents_coll_owner_i_9f0cbf_idx",
+        ),
         migrations.RemoveField(
             model_name="changelog",
             name="session",

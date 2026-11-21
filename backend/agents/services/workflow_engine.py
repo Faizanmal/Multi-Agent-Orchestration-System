@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from asgiref.sync import sync_to_async
 from django.db import transaction
 from django.utils import timezone
 
@@ -278,10 +279,11 @@ class WorkflowEngine:
         requirements = config.get("requirements", {})
 
         # Select best agent for the task
-        agent = self.agent_selector.select_best_agent(
+        agent = await sync_to_async(self.agent_selector.select_best_agent)(
             task_type=task_type,
             task_description=task_description,
             requirements=requirements,
+            owner_id=str(context["user_id"]),
         )
 
         if not agent:
@@ -290,9 +292,36 @@ class WorkflowEngine:
         # Prepare input data
         input_data = self._prepare_step_input(step, context)
 
-        # Create and execute task
+        task = await sync_to_async(self._create_workflow_task)(
+            step,
+            config,
+            task_type,
+            task_description,
+            requirements,
+            input_data,
+            agent,
+            context,
+        )
+
+        # Keep the database transaction out of the potentially slow model call.
+        task_result = await self._execute_agent_task_via_groq(agent, task)
+        await sync_to_async(self._finalize_workflow_task)(task.pk, task_result)
+        return task_result.get("output", {})
+
+    def _create_workflow_task(
+        self,
+        step,
+        config,
+        task_type,
+        task_description,
+        requirements,
+        input_data,
+        agent,
+        context,
+    ):
+        """Persist a workflow task while running in Django's synchronous ORM context."""
         with transaction.atomic():
-            task = Task.objects.create(
+            return Task.objects.create(
                 title=config.get("title", f"Workflow step: {step.step_id}"),
                 description=task_description,
                 task_type=task_type,
@@ -304,18 +333,17 @@ class WorkflowEngine:
                 input_data=input_data,
             )
 
-            # Execute the task via real Groq agent call
-            task_result = await self._execute_agent_task_via_groq(agent, task)
-
-            # Update task with results
-            task.status = (
-                TaskStatus.COMPLETED if task_result["success"] else TaskStatus.FAILED
-            )
-            task.completed_at = timezone.now()
-            task.output_data = task_result.get("output", {})
-            task.save()
-
-            return task_result.get("output", {})
+    def _finalize_workflow_task(self, task_id, task_result):
+        """Save the model result without relying on a stale Task instance."""
+        task = Task.objects.get(pk=task_id)
+        task.status = (
+            TaskStatus.COMPLETED if task_result["success"] else TaskStatus.FAILED
+        )
+        task.completed_at = timezone.now()
+        task.output_data = task_result.get("output") or {
+            "error": task_result.get("error", "Task execution failed")
+        }
+        task.save(update_fields=["status", "completed_at", "output_data"])
 
     async def _execute_conditional(self, step: WorkflowStep, context: dict) -> Any:
         """Execute conditional logic step."""

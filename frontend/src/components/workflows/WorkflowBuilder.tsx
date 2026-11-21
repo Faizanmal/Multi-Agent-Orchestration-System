@@ -309,7 +309,7 @@ const WorkflowBuilder: React.FC = () => {
   }, [clipboardNodes, setNodes, saveToUndoStack, toast])
 
   // Save workflow function
-  const saveWorkflow = useCallback(async () => {
+  const saveWorkflow = useCallback(async (showSuccess = true) => {
     const workflow: WorkflowDefinition = {
       id: `workflow_${Date.now()}`,
       name: workflowName,
@@ -333,10 +333,12 @@ const WorkflowBuilder: React.FC = () => {
 
     try {
       localStorage.setItem(WORKFLOW_DRAFT_STORAGE_KEY, JSON.stringify(workflow))
-      toast({
-        title: 'Workflow Draft Saved',
-        description: 'Saved locally in this browser until backend template persistence is wired.',
-      })
+      if (showSuccess) {
+        toast({
+          title: 'Workflow Draft Saved',
+          description: 'Saved locally in this browser until backend template persistence is wired.',
+        })
+      }
     } catch (error) {
       console.error('Error saving workflow:', error)
       toast({
@@ -353,38 +355,13 @@ const WorkflowBuilder: React.FC = () => {
     
     const autoSaveInterval = setInterval(() => {
       if (nodes.length > 1) { // Only auto-save if there are nodes besides start
-        saveWorkflow()
+        saveWorkflow(false)
       }
     }, 30000) // Auto-save every 30 seconds
     
     return () => clearInterval(autoSaveInterval)
   }, [autoSaveEnabled, nodes, saveWorkflow])
   
-  // Workflow optimization
-  useEffect(() => {
-    if (!autoOptimize) return
-    
-    const optimizeWorkflow = () => {
-      // Auto-optimize node positions
-      const optimizedNodes = nodes.map((node, index) => {
-        if (node.id === 'start') return node
-        
-        return {
-          ...node,
-          position: {
-            x: 200 + (index % 3) * 300,
-            y: 150 + Math.floor(index / 3) * 200
-          }
-        }
-      })
-      
-      setNodes(optimizedNodes)
-    }
-    
-    const optimizeInterval = setInterval(optimizeWorkflow, 60000) // Auto-optimize every minute
-    return () => clearInterval(optimizeInterval)
-  }, [autoOptimize, nodes, setNodes])
-
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1213,6 +1190,7 @@ const WorkflowBuilder: React.FC = () => {
               variant="outline" 
               size="sm"
               onClick={() => setAutoSaveEnabled(!autoSaveEnabled)}
+              aria-pressed={autoSaveEnabled}
               title={`Auto-save: ${autoSaveEnabled ? 'ON' : 'OFF'}`}
             >
               <Timer className={`w-4 h-4 mr-2 ${autoSaveEnabled ? 'text-green-500' : 'text-gray-400'}`} />
@@ -1236,7 +1214,7 @@ const WorkflowBuilder: React.FC = () => {
             >
               Redo
             </Button>
-            <Button onClick={saveWorkflow} variant="outline">
+            <Button onClick={() => saveWorkflow()} variant="outline">
               <Save className="w-4 h-4 mr-2" />
               Save
             </Button>
@@ -1359,11 +1337,13 @@ const WorkflowBuilder: React.FC = () => {
                   </Button>
                   <Button 
                     onClick={() => setAutoOptimize(!autoOptimize)}
+                    aria-pressed={autoOptimize}
+                    title="Show suggestions when workflow checks find issues"
                     size="sm" 
                     variant={autoOptimize ? "default" : "outline"}
                   >
                     <Zap className="w-4 h-4 mr-2" />
-                    Auto-Optimize
+                    Optimization Tips
                   </Button>
                 </div>
               </div>

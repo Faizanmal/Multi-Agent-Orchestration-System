@@ -4,19 +4,19 @@ import React from 'react';
 import Link from 'next/link';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Bot, MessageSquare, Plug, CheckCircle2, Circle } from 'lucide-react';
+import { Bot, MessageSquare, Workflow, CheckCircle2, Circle } from 'lucide-react';
 
 type Props = {
   hasAgents?: boolean;
   hasMessages?: boolean;
-  hasIntegrations?: boolean;
+  hasWorkflows?: boolean;
   className?: string;
 };
 
 export function GettingStartedCard({
   hasAgents = false,
   hasMessages = false,
-  hasIntegrations = false,
+  hasWorkflows = false,
   className,
 }: Props) {
   const steps = [
@@ -37,16 +37,16 @@ export function GettingStartedCard({
       icon: MessageSquare,
     },
     {
-      done: hasIntegrations,
-      title: 'Connect an integration (optional)',
-      description: 'Link Slack, GitHub, or Drive so agents can act on real tools.',
-      href: '/integrations',
-      cta: 'Connect apps',
-      icon: Plug,
+      done: hasWorkflows,
+      title: 'Build your first workflow',
+      description: 'Connect agent steps into a repeatable process you can run again.',
+      href: '/workflows',
+      cta: 'Build workflow',
+      icon: Workflow,
     },
   ];
 
-  if (hasAgents && hasMessages) return null;
+  if (hasAgents && hasMessages && hasWorkflows) return null;
 
   return (
     <Card className={className}>

@@ -1,9 +1,8 @@
-from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import VisualWorkflow, WorkflowExecution, WorkflowTemplate, WorkflowVersion
@@ -103,6 +102,7 @@ class WorkflowTemplateViewSet(viewsets.ModelViewSet):
             executor = VisualWorkflowExecutor(
                 {"nodes": nodes, "edges": edges},
                 context={"input_data": input_data, "template_id": str(template.id)},
+                user=request.user,
             )
             result = executor.execute()
         except WorkflowExecutionError as e:
@@ -130,32 +130,14 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
 
     queryset = VisualWorkflow.objects.all()
     serializer_class = VisualWorkflowSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = (IsAuthenticated,)
 
     def get_queryset(self):
         """Filter by user"""
-        if settings.DEBUG and getattr(self.request.user, "is_anonymous", True):
-            return VisualWorkflow.objects.all()
-        if self.request.user.is_staff:
-            return VisualWorkflow.objects.all()
         return VisualWorkflow.objects.filter(user=self.request.user)
 
     def perform_create(self, serializer):
-        if settings.DEBUG and getattr(self.request.user, "is_anonymous", True):
-            from django.contrib.auth import get_user_model
-
-            User = get_user_model()
-            user, _ = User.objects.get_or_create(
-                email="default@example.com",
-                defaults={
-                    "username": "default_user",
-                    "first_name": "Default",
-                    "last_name": "User",
-                },
-            )
-            serializer.save(user=user)
-        else:
-            serializer.save(user=self.request.user)
+        serializer.save(user=self.request.user)
 
     @action(detail=True, methods=["post"])
     def execute(self, request, pk=None):
@@ -191,7 +173,9 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
             context = {"input_data": input_data}
 
             executor = VisualWorkflowExecutor(
-                workflow_definition=workflow_definition, context=context
+                workflow_definition=workflow_definition,
+                context=context,
+                user=request.user,
             )
 
             result = executor.execute()
@@ -200,9 +184,22 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
                 "completed" if result.get("status") == "completed" else "failed"
             )
             execution.completed_at = timezone.now()
-            execution.output_data = result.get("context", {})
+            execution.output_data = {
+                **result.get("context", {}),
+                "_execution_log": result.get("log", []),
+            }
+            failed_steps = [
+                entry
+                for entry in result.get("log", [])
+                if entry.get("status") == "failed"
+            ]
             execution.error_message = (
-                "" if result.get("status") == "completed" else "Partial execution"
+                "; ".join(
+                    f"{entry.get('node_id', 'Step')}: {entry.get('error', 'failed')}"
+                    for entry in failed_steps[:3]
+                )
+                if execution.status == "failed"
+                else ""
             )
 
             # Record analytics-friendly execution metrics when possible
@@ -425,10 +422,38 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = (IsAuthenticated,)
 
     def get_queryset(self):
-        """Filter by user's workflows"""
-        if self.request.user.is_staff:
-            return WorkflowExecution.objects.all()
-        return WorkflowExecution.objects.filter(workflow__user=self.request.user)
+        """Filter by user's workflows + optional query filters (server-side)."""
+        qs = WorkflowExecution.objects.filter(
+            workflow__user=self.request.user
+        ).select_related("workflow")
+
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+
+        workflow_id = self.request.query_params.get("workflow")
+        if workflow_id:
+            qs = qs.filter(workflow_id=workflow_id)
+
+        initiator = self.request.query_params.get("initiator")
+        if initiator:
+            # Initiator is the workflow owner today; keep param for IA filters.
+            qs = qs.filter(workflow__user_id=initiator)
+
+        created_after = self.request.query_params.get("created_after")
+        if created_after:
+            qs = qs.filter(created_at__gte=created_after)
+
+        created_before = self.request.query_params.get("created_before")
+        if created_before:
+            qs = qs.filter(created_at__lte=created_before)
+
+        approval_required = self.request.query_params.get("approval_required")
+        if approval_required in ("1", "true", "True"):
+            # Honest filter: executions awaiting human nodes (status convention).
+            qs = qs.filter(status="queued")
+
+        return qs.order_by("-created_at")
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):

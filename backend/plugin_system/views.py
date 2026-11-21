@@ -3,6 +3,7 @@ import logging
 from django.db.models import Avg, Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from .models import CustomAgentPlugin, Plugin, PluginInstallation, PluginReview
@@ -164,6 +165,9 @@ class PluginInstallationViewSet(viewsets.ModelViewSet):
         user = self.request.user
         return self.queryset.filter(user=user)
 
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
+
     @action(detail=True, methods=["post"])
     def toggle_enable(self, request, pk=None):
         """Enable or disable a plugin"""
@@ -207,31 +211,23 @@ class CustomAgentPluginViewSet(viewsets.ModelViewSet):
     queryset = CustomAgentPlugin.objects.all()
     serializer_class = CustomAgentPluginSerializer
 
+    def get_queryset(self):
+        return self.queryset.filter(agent__owner=self.request.user)
+
+    def perform_create(self, serializer):
+        agent = serializer.validated_data.get("agent")
+        if agent is None or agent.owner_id != self.request.user.id:
+            raise PermissionDenied("The selected agent does not belong to you.")
+        serializer.save()
+
     @action(detail=True, methods=["post"])
     def invoke(self, request, pk=None):
-        """Invoke the custom agent"""
-        custom_agent = self.get_object()
-
-        try:
-            # Update invocation stats
-            custom_agent.total_invocations += 1
-            custom_agent.save()
-
-            # Execute the custom agent logic
-            result = self._execute_plugin_agent(custom_agent, request.data)
-
-            return Response(result)
-
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error invoking custom agent: {e!s}")
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-
-    def _execute_plugin_agent(self, custom_agent, data):
-        """Execute custom agent plugin logic"""
-        # This would load and execute the plugin code
-        # For now, return a placeholder
-        return {
-            "agent_name": custom_agent.agent.name,
-            "status": "executed",
-            "result": "Custom agent execution result would go here",
-        }
+        """Report clearly while plugin code execution is not implemented."""
+        self.get_object()  # Enforce owner-scoped lookup before returning capability status.
+        return Response(
+            {
+                "error": "Custom plugin agent execution is not available yet.",
+                "code": "plugin_execution_unavailable",
+            },
+            status=status.HTTP_501_NOT_IMPLEMENTED,
+        )

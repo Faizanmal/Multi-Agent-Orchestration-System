@@ -43,17 +43,12 @@ class APIIntegrationSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
             "last_tested",
+            "status",
             "success_rate",
             "total_calls",
             "avg_response_time",
         ]
-
-    def to_representation(self, instance):
-        """Convert model instance to JSON representation"""
-        representation = super().to_representation(instance)
-        # Add decrypted authentication data to the representation
-        representation["authentication"] = instance.get_auth_data()
-        return representation
+        extra_kwargs = {"headers": {"write_only": True}}  # noqa: RUF012
 
 
 class APITemplateSerializer(serializers.ModelSerializer):

@@ -236,28 +236,40 @@ class EnhancedAgentCoordinator:
         # Select best agents using smart selection
         if needs_vision:
             vision_agent = self.agent_selector.select_best_agent(
-                "vision", content, session_agents.filter(type="vision")
+                "vision",
+                content,
+                requirements={},
+                owner_id=str(self.session.user_id),
             )
             if vision_agent and vision_agent not in relevant_agents:
                 relevant_agents.append(vision_agent)
 
         if needs_reasoning:
             reasoning_agent = self.agent_selector.select_best_agent(
-                "reasoning", content, session_agents.filter(type="reasoning")
+                "reasoning",
+                content,
+                requirements={},
+                owner_id=str(self.session.user_id),
             )
             if reasoning_agent and reasoning_agent not in relevant_agents:
                 relevant_agents.append(reasoning_agent)
 
         if needs_action:
             action_agent = self.agent_selector.select_best_agent(
-                "action", content, session_agents.filter(type="action")
+                "action",
+                content,
+                requirements={},
+                owner_id=str(self.session.user_id),
             )
             if action_agent and action_agent not in relevant_agents:
                 relevant_agents.append(action_agent)
 
         if needs_memory:
             memory_agent = self.agent_selector.select_best_agent(
-                "memory", content, session_agents.filter(type="memory")
+                "memory",
+                content,
+                requirements={},
+                owner_id=str(self.session.user_id),
             )
             if memory_agent and memory_agent not in relevant_agents:
                 relevant_agents.append(memory_agent)
@@ -265,7 +277,10 @@ class EnhancedAgentCoordinator:
         # If no specific agents identified, include reasoning agent for general analysis
         if len(relevant_agents) <= 1:  # Only orchestrator so far
             reasoning_agent = self.agent_selector.select_best_agent(
-                "reasoning", content, session_agents.filter(type="reasoning")
+                "reasoning",
+                content,
+                requirements={},
+                owner_id=str(self.session.user_id),
             )
             if reasoning_agent and reasoning_agent not in relevant_agents:
                 relevant_agents.append(reasoning_agent)

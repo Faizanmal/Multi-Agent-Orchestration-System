@@ -15,17 +15,14 @@ import {
   Zap, 
   Database, 
   Bot,
-  Image,
-  FileText,
-  Mic,
   Settings
 } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/hooks/use-toast';
-import useWebSocket from 'react-use-websocket';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { useAgent } from '@/contexts/AgentContext';
+import apiClient from '@/lib/api';
+import Link from 'next/link';
 
 interface Message {
   id: string;
@@ -74,78 +71,15 @@ export default function AgentChatInterface() {
   const [sessionId, setSessionId] = useState<string>('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   
-  // Use enhanced agent context
-  const { optimizeAgentSelection, getAgentPerformance } = useAgent();
-
-  // WebSocket connection
-  const wsUrl = sessionId ? `ws://localhost:8000/ws/session/${sessionId}/` : null;
-  const { sendMessage: sendWebSocketMessage, lastMessage } = useWebSocket(
-    wsUrl,
-    {
-      shouldReconnect: () => true,
-      reconnectAttempts: 10,
-      reconnectInterval: 3000,
-    },
-    Boolean(wsUrl) // Only connect when sessionId is available
-  );
-
-  // Handle incoming WebSocket messages
-  useEffect(() => {
-    if (lastMessage !== null) {
-      try {
-        const data = JSON.parse(lastMessage.data);
-        console.log('Received WebSocket message:', data);
-        
-        if (data.type === 'agent_response') {
-          // Decode HTML entities in the content
-          const decodeHtmlEntities = (text: string) => {
-            const textarea = document.createElement('textarea');
-            textarea.innerHTML = text;
-            return textarea.value;
-          };
-          
-          const rawContent = typeof data.response.content === 'string' ? decodeHtmlEntities(data.response.content) : String(data.response.content);
-          console.log('Raw message content:', rawContent);
-          console.log('Message contains markdown:', rawContent.includes('##') || rawContent.includes('**') || rawContent.includes('```') || rawContent.includes('- '));
-          
-          const agentMessage: Message = {
-            id: (Date.now() + Math.random()).toString(),
-            content: rawContent,
-            sender: 'agent',
-            agentName: data.response.orchestrator || 'Agent',
-            timestamp: new Date(data.timestamp || Date.now()),
-            type: 'text',
-            status: 'completed'
-          };
-          
-          console.log('Created agent message:', agentMessage);
-          setTimeout(() => { setMessages(prev => [...prev, agentMessage]); }, 0)
-          setTimeout(() => {
-              setIsLoading(false);
-            }, 0)
-        } else if (data.type === 'error') {
-          toast({
-            title: "Error",
-            description: data.message || "An error occurred",
-            variant: "destructive"
-          });
-          setTimeout(() => setIsLoading(false), 0);
-        }
-      } catch (error) {
-        console.error('Failed to parse WebSocket message:', error);
-      }
-    }
-  }, [lastMessage]);
-
   // Load agents from API
   useEffect(() => {
+    let isCurrent = true;
     const loadAgents = async () => {
       try {
-        const response = await fetch('http://localhost:8000/agents/api/agents/');
-        const data = await response.json();
+        const data = await apiClient.getAgents();
         
-        if (data.results) {
-          const loadedAgents = data.results.slice(0, 20).map((agent: { id: string; name: string; type: string; status: string; capabilities?: string[] }) => ({
+        if (isCurrent) {
+          const loadedAgents = (data.results || []).slice(0, 20).map((agent) => ({
             id: agent.id,
             name: agent.name,
             type: agent.type,
@@ -154,39 +88,39 @@ export default function AgentChatInterface() {
           }));
           setAgents(loadedAgents);
           
-          // Add welcome message
-          const welcomeMessage: Message = {
-            id: 'welcome',
-            content: `🤖 Welcome! I've loaded ${data.count} agents. You can chat with specific agents or let me choose the best one for your task.`,
-            sender: 'agent',
-            agentName: 'System',
-            timestamp: new Date(),
-            type: 'text',
-            status: 'completed'
-          };
-          setMessages([welcomeMessage]);
+          if (loadedAgents.length > 0) {
+            setMessages([{
+              id: 'welcome',
+              content: 'Choose an agent or let the system select one, then send a message to get started.',
+              sender: 'agent',
+              agentName: 'Workspace',
+              timestamp: new Date(),
+              type: 'text',
+              status: 'completed',
+            }]);
+          }
         }
       } catch (error) {
-        console.error('Failed to load agents:', error);
-        toast({
-          title: "Connection Error",
-          description: "Could not connect to backend. Make sure localhost:8000 is running.",
-          variant: "destructive"
+        if (isCurrent) toast({
+          title: 'Could not load agents',
+          description: error instanceof Error ? error.message : 'Check your connection and try again.',
+          variant: 'destructive',
         });
       }
     };
 
     loadAgents();
+    return () => { isCurrent = false; };
   }, []);
 
   // Auto-scroll to bottom
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [messages]);
 
   // Send message to agent
   const sendMessage = async () => {
-    if (!inputMessage.trim()) return;
+    if (!inputMessage.trim() || isLoading || agents.length === 0) return;
 
     const messageContent = inputMessage; // Save before clearing
     const userMessage: Message = {
@@ -195,7 +129,7 @@ export default function AgentChatInterface() {
       sender: 'user',
       timestamp: new Date(),
       type: 'text',
-      status: 'sent'
+      status: 'sending'
     };
 
     setMessages(prev => [...prev, userMessage]);
@@ -203,67 +137,63 @@ export default function AgentChatInterface() {
     setIsLoading(true);
 
     try {
-      // Create session if needed
-      if (!sessionId) {
-        const sessionResponse = await fetch('http://localhost:8000/agents/api/sessions/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: `Chat Session ${new Date().toLocaleTimeString()}`,
-            agents: selectedAgent === 'auto' ? [] : [selectedAgent]
-          })
-        });
-        const newSession = await sessionResponse.json();
-        setSessionId(newSession.id);
-        
-        // Wait for WebSocket to connect
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      }
-
-      // Enhanced agent selection if auto mode
+      // Auto-select from agents owned by the current user.
       let targetAgent = selectedAgent;
       if (selectedAgent === 'auto') {
-        const recommendedAgents = optimizeAgentSelection('text', messageContent);
-        if (recommendedAgents.length > 0) {
-          // Select the highest performing agent from recommendations
-          let bestAgentId = recommendedAgents[0];
-          let bestPerformance = getAgentPerformance(bestAgentId);
-          
-          for (const agentId of recommendedAgents) {
-            const performance = getAgentPerformance(agentId);
-            if (performance > bestPerformance) {
-              bestAgentId = agentId;
-              bestPerformance = performance;
-            }
-          }
-          
-          targetAgent = bestAgentId;
-        }
+        const tokens = new Set(messageContent.toLowerCase().match(/[a-z0-9]+/g) || []);
+        const candidates = agents.filter((agent) => agent.status !== 'error');
+        const availableAgents = candidates.length > 0 ? candidates : agents;
+        const bestAgent = availableAgents
+          .map((agent) => {
+            const profile = `${agent.name} ${agent.type} ${agent.capabilities.join(' ')}`.toLowerCase();
+            const relevance = [...tokens].filter((token) => token.length > 2 && profile.includes(token)).length;
+            return { agent, score: relevance + (agent.status === 'active' ? 1 : 0) };
+          })
+          .sort((left, right) => right.score - left.score)[0]?.agent;
+        targetAgent = bestAgent?.id || agents[0].id;
       }
 
-      // Send message via WebSocket
-      if (sendWebSocketMessage) {
-        console.log('Sending message via WebSocket:', messageContent);
-        sendWebSocketMessage(JSON.stringify({
-          type: 'chat_message',
-          content: messageContent, // Use saved content, not cleared inputMessage
-          message_type: 'text',
-          metadata: {
-            target_agent: targetAgent !== 'auto' ? targetAgent : undefined
-          }
-        }));
-      } else {
-        throw new Error('WebSocket not connected');
+      let activeSessionId = sessionId;
+      if (!activeSessionId) {
+        const session = await apiClient.createSession({
+          name: `Chat with ${agents.find((agent) => agent.id === targetAgent)?.name || 'Agent'}`,
+        });
+        activeSessionId = session.id;
+        setSessionId(session.id);
       }
+
+      const response = await apiClient.sendMessage(activeSessionId, {
+        content: messageContent,
+        message_type: 'text',
+        metadata: { agent_id: targetAgent, target_agent: targetAgent },
+      });
+      const responseAgent = agents.find((agent) => agent.id === targetAgent);
+      setMessages((previous) => [...previous, {
+        id: response.id,
+        content: response.content,
+        sender: 'agent',
+        agentName: responseAgent?.name || 'Agent',
+        agentType: responseAgent?.type,
+        timestamp: response.created_at ? new Date(response.created_at) : new Date(),
+        type: 'text',
+        status: 'completed',
+      }]);
+      setMessages((previous) => previous.map((message) =>
+        message.id === userMessage.id ? { ...message, status: 'sent' } : message
+      ));
 
     } catch (error) {
-      console.error('Failed to send message:', error);
-      setIsLoading(false);
+      setInputMessage(messageContent);
+      setMessages((previous) => previous.map((message) =>
+        message.id === userMessage.id ? { ...message, status: 'error' } : message
+      ));
       toast({
-        title: "Error",
-        description: "Failed to send message. Please try again.",
-        variant: "destructive"
+        title: 'Message failed',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'destructive',
       });
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -288,7 +218,23 @@ export default function AgentChatInterface() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <Select value={selectedAgent} onValueChange={setSelectedAgent}>
+          <Select
+            value={selectedAgent}
+            onValueChange={(agentId) => {
+              setSelectedAgent(agentId);
+              setSessionId('');
+              setMessages([{
+                id: 'welcome',
+                content: `Starting a new chat ${agentId === 'auto' ? 'with automatic agent selection' : `with ${agents.find((agent) => agent.id === agentId)?.name || 'your selected agent'}`}.`,
+                sender: 'agent',
+                agentName: 'Workspace',
+                timestamp: new Date(),
+                type: 'text',
+                status: 'completed',
+              }]);
+            }}
+            disabled={agents.length === 0}
+          >
             <SelectTrigger>
               <SelectValue placeholder="Select an agent" />
             </SelectTrigger>
@@ -315,6 +261,15 @@ export default function AgentChatInterface() {
             </SelectContent>
           </Select>
 
+          {agents.length === 0 && (
+            <div className="rounded-lg border p-3 text-sm text-muted-foreground">
+              <p className="mb-3">Create an agent before starting a chat.</p>
+              <Button asChild size="sm" className="w-full">
+                <Link href="/agents">Create an agent</Link>
+              </Button>
+            </div>
+          )}
+
           {/* Quick Task Templates */}
           <div className="space-y-2">
             <h4 className="text-sm font-medium">Quick Tasks:</h4>
@@ -323,9 +278,9 @@ export default function AgentChatInterface() {
                 variant="outline" 
                 size="sm" 
                 className="w-full justify-start text-left"
-                onClick={() => setInputMessage("Analyze this image for objects and text")}
+                onClick={() => setInputMessage("Summarize the key points in the information below:")}
               >
-                👁️ Image Analysis
+                📝 Summarize information
               </Button>
               <Button 
                 variant="outline" 
@@ -339,9 +294,9 @@ export default function AgentChatInterface() {
                 variant="outline" 
                 size="sm" 
                 className="w-full justify-start text-left"
-                onClick={() => setInputMessage("Execute this task and integrate with external APIs")}
+                onClick={() => setInputMessage("Turn this goal into clear, actionable steps:")}
               >
-                ⚡ Action Execution
+                ⚡ Plan action steps
               </Button>
               <Button 
                 variant="outline" 
@@ -380,7 +335,7 @@ export default function AgentChatInterface() {
             Agent Chat Interface
           </CardTitle>
           <CardDescription>
-            Communicate with your 702 intelligent agents
+            Send a task to one of your agents and review its response.
           </CardDescription>
         </CardHeader>
         
@@ -426,6 +381,7 @@ export default function AgentChatInterface() {
                     )}
                     <p className="text-xs mt-1 opacity-70">
                       {message.timestamp.toLocaleTimeString()}
+                      {message.status === 'error' && <span className="ml-2 font-medium">Not sent — your draft is back in the composer.</span>}
                     </p>
                   </div>
                 </div>
@@ -451,13 +407,14 @@ export default function AgentChatInterface() {
                 value={inputMessage}
                 onChange={(e) => setInputMessage(e.target.value)}
                 onKeyPress={handleKeyPress}
-                placeholder="Ask your agents anything... (Press Enter to send, Shift+Enter for new line)"
+                aria-label="Message your agent"
+                placeholder="Ask your agent anything… (Enter to send, Shift+Enter for a new line)"
                 className="min-h-[60px] resize-none"
-                disabled={isLoading}
+                disabled={isLoading || agents.length === 0}
               />
               <Button
                 onClick={sendMessage}
-                disabled={!inputMessage.trim() || isLoading}
+                disabled={!inputMessage.trim() || isLoading || agents.length === 0}
                 className="px-4"
               >
                 <Send className="h-4 w-4" />
@@ -466,17 +423,7 @@ export default function AgentChatInterface() {
             
             {/* Input Tools */}
             <div className="flex justify-between items-center mt-2">
-              <div className="flex gap-2">
-                <Button variant="ghost" size="sm" aria-label="Upload image">
-                  <Image className="h-4 w-4" aria-label="Upload Image" role="img" />
-                </Button>
-                <Button variant="ghost" size="sm">
-                  <FileText className="h-4 w-4" />
-                </Button>
-                <Button variant="ghost" size="sm">
-                  <Mic className="h-4 w-4" />
-                </Button>
-              </div>
+              <Link className="text-xs text-primary hover:underline" href="/intelligence">Need image or file analysis? Open Intelligence</Link>
               <div className="text-xs text-muted-foreground">
                 {selectedAgent === 'auto' ? 'Auto-selecting best agent' : 
                  `Chatting with ${agents.find(a => a.id === selectedAgent)?.name || 'Selected Agent'}`}

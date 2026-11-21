@@ -1,13 +1,14 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Sidebar } from './Sidebar';
-import { Topbar } from './Topbar';
-import { cn } from '@/lib/utils';
-import { ThemeProvider } from '@/contexts/ThemeContext';
-import { QuotaUpgradeDialog } from '@/components/billing/QuotaUpgradeDialog';
-import { ReportIssueDialog } from '@/components/support/ReportIssueDialog';
+import React, { useState, useEffect, useCallback } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import { Sidebar } from "./Sidebar";
+import { Topbar } from "./Topbar";
+import { cn } from "@/lib/utils";
+import { ThemeProvider } from "@/contexts/ThemeContext";
+import { LegacyRedirectTracker } from "@/components/navigation/LegacyRedirect";
+import { ReportIssueDialog } from "@/components/support/ReportIssueDialog";
+import { Toaster } from "@/components/ui/sooner";
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -15,111 +16,92 @@ interface AppLayoutProps {
 
 export function AppLayout({ children }: AppLayoutProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [isMounted, setIsMounted] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
+  const setSidebarPreference = useCallback((collapsed: boolean) => {
+    setSidebarCollapsed(collapsed);
+    try {
+      localStorage.setItem("sidebar-collapsed", JSON.stringify(collapsed));
+    } catch {
+      // Keep the current in-memory preference when storage is unavailable.
+    }
+  }, []);
 
   useEffect(() => {
-    setTimeout(() => { setIsMounted(true); }, 0)
-    const saved = localStorage.getItem('sidebar-collapsed');
-    if (saved) {
-      setTimeout(() => {
-          setSidebarCollapsed(JSON.parse(saved));
-        }, 0)
-    }
-
-    // Listen for storage changes
-    const handleStorageChange = () => {
-      const saved = localStorage.getItem('sidebar-collapsed');
-      if (saved) {
-        setSidebarCollapsed(JSON.parse(saved));
+    const readSavedState = () => {
+      try {
+        const saved = localStorage.getItem("sidebar-collapsed");
+        if (saved !== null) setSidebarCollapsed(JSON.parse(saved) === true);
+      } catch {
+        setSidebarCollapsed(false);
       }
     };
+    readSavedState();
 
-    window.addEventListener('storage', handleStorageChange);
-    
-    // Custom event for same-tab updates
-    const handleSidebarToggle = (e: Event) => {
-      setSidebarCollapsed((e as CustomEvent).detail);
+    const handleStorageChange = () => {
+      readSavedState();
     };
-    window.addEventListener('sidebar-toggle', handleSidebarToggle);
+
+    window.addEventListener("storage", handleStorageChange);
 
     return () => {
-      window.removeEventListener('storage', handleStorageChange);
-      window.removeEventListener('sidebar-toggle', handleSidebarToggle);
+      window.removeEventListener("storage", handleStorageChange);
     };
   }, []);
 
-  // Sync with localStorage on interval (for same-tab updates)
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const saved = localStorage.getItem('sidebar-collapsed');
-      if (saved) {
-        const value = JSON.parse(saved);
-        if (value !== sidebarCollapsed) {
-          setSidebarCollapsed(value);
-        }
-      }
-    }, 100);
-
-    return () => clearInterval(interval);
-  }, [sidebarCollapsed]);
-
-  if (!isMounted) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="relative">
-          <div className="h-16 w-16 rounded-full border-4 border-primary/30 border-t-primary animate-spin" />
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="h-8 w-8 rounded-full bg-gradient-to-br from-indigo-500 to-purple-500 animate-pulse" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <ThemeProvider>
+      <LegacyRedirectTracker />
       <div className="min-h-screen bg-background">
-        {/* Animated Background */}
-        <div className="fixed inset-0 -z-10 overflow-hidden">
-          {/* Gradient Mesh Background */}
-          <div className="absolute inset-0 bg-gradient-to-br from-slate-50 via-blue-50/30 to-indigo-50/50 dark:from-slate-950 dark:via-slate-900 dark:to-indigo-950/30" />
-          
-          {/* Animated Gradient Orbs */}
-          <div className="absolute top-0 -left-40 h-[500px] w-[500px] rounded-full bg-gradient-to-br from-indigo-500/20 to-purple-500/20 blur-3xl animate-blob" />
-          <div className="absolute top-1/3 -right-40 h-[400px] w-[400px] rounded-full bg-gradient-to-br from-cyan-500/20 to-blue-500/20 blur-3xl animate-blob animation-delay-2000" />
-          <div className="absolute -bottom-40 left-1/3 h-[600px] w-[600px] rounded-full bg-gradient-to-br from-pink-500/10 to-rose-500/10 blur-3xl animate-blob animation-delay-4000" />
-          
-          {/* Grid Pattern */}
-          <div 
-            className="absolute inset-0 opacity-[0.02] dark:opacity-[0.03]"
-            style={{
-              backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60' viewBox='0 0 60 60'%3E%3Cg fill='none' stroke='%23000' stroke-width='0.5'%3E%3Cpath d='M0 0h60v60H0z'/%3E%3C/g%3E%3C/svg%3E")`,
-            }}
-          />
+        <div
+          className="pointer-events-none fixed inset-0 -z-10 overflow-hidden"
+          aria-hidden
+        >
+          <div className="absolute inset-0 bg-[hsl(var(--background))]" />
+          <div className="absolute inset-0 bg-gradient-to-b from-[hsl(var(--surface-muted)/0.65)] to-transparent dark:from-[hsl(var(--surface)/0.8)]" />
         </div>
 
-        {/* Sidebar */}
-        <Sidebar />
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[100] focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:shadow"
+        >
+          Skip to main content
+        </a>
 
-        {/* Main Content Area */}
-        <div 
+        <Sidebar
+          isCollapsed={sidebarCollapsed}
+          onCollapsedChange={setSidebarPreference}
+          mobileOpen={mobileNavOpen}
+          onMobileClose={closeMobileNav}
+        />
+
+        <div
           className={cn(
             "min-h-screen transition-all duration-300",
-            sidebarCollapsed ? "pl-[72px]" : "pl-[260px]"
+            sidebarCollapsed ? "pl-0 lg:pl-[72px]" : "pl-0 lg:pl-[260px]"
           )}
         >
-          {/* Topbar */}
-          <Topbar sidebarCollapsed={sidebarCollapsed} />
+          <Topbar
+            sidebarCollapsed={sidebarCollapsed}
+            mobileNavOpen={mobileNavOpen}
+            onMenuClick={() => setMobileNavOpen(true)}
+          />
 
-          {/* Page Content */}
-          <main className="pt-16">
+          <main
+            id="main-content"
+            role="main"
+            className="pt-16"
+            inert={mobileNavOpen}
+            aria-hidden={mobileNavOpen || undefined}
+          >
             <AnimatePresence mode="wait">
               <motion.div
-                initial={{ opacity: 0, y: 20 }}
+                initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
-                className="p-6"
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
+                className="mx-auto max-w-7xl p-4 sm:p-6"
               >
                 {children}
               </motion.div>
@@ -127,8 +109,8 @@ export function AppLayout({ children }: AppLayoutProps) {
           </main>
         </div>
 
-        <QuotaUpgradeDialog />
         <ReportIssueDialog />
+        <Toaster />
       </div>
     </ThemeProvider>
   );

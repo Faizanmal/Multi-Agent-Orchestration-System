@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
+import { useRouter } from 'next/navigation';
+import { jwtDecode } from 'jwt-decode';
 import {
   Settings,
   User,
@@ -30,17 +32,9 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Separator } from '@/components/ui/separator';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -53,7 +47,7 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
-import { useAuth } from '@/contexts/AuthContext';
+import { Session, useAuth } from '@/contexts/AuthContext';
 import apiClient from '@/lib/api';
 
 type ApiKeyRecord = {
@@ -102,7 +96,8 @@ function formatDate(value?: string | null): string {
 }
 
 export default function SettingsPage() {
-  const { user, updateProfile, accessToken } = useAuth();
+  const { user, updateProfile, accessToken, changePassword, getSessions, revokeSession } = useAuth();
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState('profile');
   const [theme, setTheme] = useState('system');
   const [showKey, setShowKey] = useState<string | null>(null);
@@ -110,9 +105,20 @@ export default function SettingsPage() {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
-  const [bio, setBio] = useState('');
+  const [preferences, setPreferences] = useState<Record<string, boolean>>({});
+  const [notificationPrefs, setNotificationPrefs] = useState<Record<string, boolean>>({});
+  const [notificationPrefsLoading, setNotificationPrefsLoading] = useState(false);
+  const [notificationPrefsError, setNotificationPrefsError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionMessage, setSessionMessage] = useState<string | null>(null);
 
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [apiKeysLoading, setApiKeysLoading] = useState(false);
@@ -133,6 +139,33 @@ export default function SettingsPage() {
       }, 0)
     setTimeout(() => setEmail(user.email || ''), 0);
   }, [user]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const savedTheme = localStorage.getItem('theme');
+      if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') setTheme(savedTheme);
+      const stored = localStorage.getItem('app_settings_preferences');
+      if (stored) {
+        try {
+          const savedPreferences = JSON.parse(stored) as Record<string, boolean>;
+          setPreferences(savedPreferences);
+          document.documentElement.dataset.reduceMotion = String(!!savedPreferences.reduceMotion);
+          document.documentElement.dataset.compactMode = String(!!savedPreferences.compactMode);
+        } catch { setPreferences({}); }
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const setPreference = (key: string, enabled: boolean) => {
+    if (key === 'reduceMotion') document.documentElement.dataset.reduceMotion = String(enabled);
+    if (key === 'compactMode') document.documentElement.dataset.compactMode = String(enabled);
+    setPreferences((previous) => {
+      const next = { ...previous, [key]: enabled };
+      localStorage.setItem('app_settings_preferences', JSON.stringify(next));
+      return next;
+    });
+  };
 
   const loadApiKeys = useCallback(async () => {
     setApiKeysLoading(true);
@@ -191,7 +224,72 @@ export default function SettingsPage() {
           loadBilling();
         }, 0)
     }
+    if (activeTab === 'notifications') {
+      let cancelled = false;
+      const timer = window.setTimeout(() => {
+        setNotificationPrefsLoading(true);
+        setNotificationPrefsError(null);
+        apiClient.getNotificationPreferences().then((data) => {
+          if (cancelled) return;
+          setNotificationPrefs(Object.fromEntries(Object.entries(data).filter(([, value]) => typeof value === 'boolean')) as Record<string, boolean>);
+        }).catch(() => {
+          if (!cancelled) setNotificationPrefsError('Could not load notification preferences.');
+        }).finally(() => {
+          if (!cancelled) setNotificationPrefsLoading(false);
+        });
+      }, 0);
+      return () => { cancelled = true; window.clearTimeout(timer); };
+    }
   }, [activeTab, loadApiKeys, loadBilling]);
+
+  useEffect(() => {
+    if (activeTab !== 'security') return;
+    let cancelled = false;
+    getSessions().then((items) => {
+      if (!cancelled) setSessions(items);
+    }).finally(() => {
+      if (!cancelled) setSessionsLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [activeTab, getSessions]);
+
+  const currentSessionId = accessToken
+    ? (() => { try { return jwtDecode<{ sessionId?: string }>(accessToken).sessionId; } catch { return undefined; } })()
+    : undefined;
+
+  const handleChangePassword = async () => {
+    setPasswordMessage(null);
+    if (!currentPassword || !newPassword) { setPasswordMessage('Enter your current and new password.'); return; }
+    if (newPassword !== confirmPassword) { setPasswordMessage('New passwords do not match.'); return; }
+    if (newPassword.length < 8) { setPasswordMessage('Use at least 8 characters for your new password.'); return; }
+    setPasswordSaving(true);
+    try {
+      const ok = await changePassword(currentPassword, newPassword);
+      setPasswordMessage(ok ? 'Password updated.' : 'Could not update password. Check your current password.');
+      if (ok) { setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); }
+    } catch { setPasswordMessage('Could not update password. Please try again.'); }
+    finally { setPasswordSaving(false); }
+  };
+
+  const handleRevokeSession = async (session: Session) => {
+    setSessionMessage(null);
+    const ok = await revokeSession(session.id);
+    if (ok) setSessions((items) => items.filter((item) => item.id !== session.id));
+    else setSessionMessage('Could not revoke that session. Please try again.');
+  };
+
+  const handleNotificationPreferenceChange = async (key: string, enabled: boolean) => {
+    const previous = notificationPrefs[key] ?? false;
+    setNotificationPrefs((current) => ({ ...current, [key]: enabled }));
+    setNotificationPrefsError(null);
+    try {
+      const saved = await apiClient.updateNotificationPreferences({ [key]: enabled });
+      setNotificationPrefs(Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === 'boolean')) as Record<string, boolean>);
+    } catch {
+      setNotificationPrefs((current) => ({ ...current, [key]: previous }));
+      setNotificationPrefsError('Could not save this preference. Please try again.');
+    }
+  };
 
   const displayName =
     user?.display_name ||
@@ -325,15 +423,14 @@ export default function SettingsPage() {
                     <CardDescription>Update your personal information</CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-6">
-                    {/* Avatar */}
                     <div className="flex items-center gap-6">
                       <Avatar className="h-20 w-20">
                         <AvatarImage src={user?.avatar || undefined} />
                         <AvatarFallback className="text-2xl">{initials}</AvatarFallback>
                       </Avatar>
                       <div className="space-y-2">
-                        <Button variant="outline" size="sm">Change Avatar</Button>
-                        <p className="text-xs text-muted-foreground">JPG, PNG or GIF. Max 2MB.</p>
+                        <p className="text-sm font-medium">Account avatar</p>
+                        <p className="text-xs text-muted-foreground">Your connected account profile image is shown here.</p>
                       </div>
                     </div>
 
@@ -361,15 +458,6 @@ export default function SettingsPage() {
                         <Label htmlFor="email">Email</Label>
                         <Input id="email" type="email" value={email} disabled />
                       </div>
-                      <div className="space-y-2 sm:col-span-2">
-                        <Label htmlFor="bio">Bio</Label>
-                        <Textarea
-                          id="bio"
-                          placeholder="Tell us about yourself..."
-                          value={bio}
-                          onChange={(e) => setBio(e.target.value)}
-                        />
-                      </div>
                     </div>
                   </CardContent>
                   <CardFooter className="border-t pt-6 flex justify-end gap-3">
@@ -379,7 +467,6 @@ export default function SettingsPage() {
                     <Button variant="outline" type="button" onClick={() => {
                       setFirstName(user?.first_name || '');
                       setLastName(user?.last_name || '');
-                      setBio('');
                       setSaveMessage(null);
                     }}>
                       Cancel
@@ -408,26 +495,27 @@ export default function SettingsPage() {
                   <CardContent className="space-y-4">
                     <div className="space-y-2">
                       <Label htmlFor="currentPassword">Current Password</Label>
-                      <Input id="currentPassword" type="password" />
+                      <Input id="currentPassword" autoComplete="current-password" type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="newPassword">New Password</Label>
-                      <Input id="newPassword" type="password" />
+                      <Input id="newPassword" autoComplete="new-password" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="confirmPassword">Confirm New Password</Label>
-                      <Input id="confirmPassword" type="password" />
+                      <Input id="confirmPassword" autoComplete="new-password" type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
                     </div>
                   </CardContent>
                   <CardFooter className="border-t pt-6">
-                    <Button>Update Password</Button>
+                    {passwordMessage && <p role="status" className="mr-auto text-sm text-muted-foreground">{passwordMessage}</p>}
+                    <Button onClick={handleChangePassword} disabled={passwordSaving}>{passwordSaving ? 'Updating...' : 'Update Password'}</Button>
                   </CardFooter>
                 </Card>
 
                 <Card>
                   <CardHeader>
                     <CardTitle>Two-Factor Authentication</CardTitle>
-                    <CardDescription>Add an extra layer of security</CardDescription>
+                    <CardDescription>Multi-factor authentication is not available yet.</CardDescription>
                   </CardHeader>
                   <CardContent className="flex items-center justify-between">
                     <div className="flex items-center gap-4">
@@ -435,11 +523,10 @@ export default function SettingsPage() {
                         <Shield className="h-5 w-5 text-green-500" />
                       </div>
                       <div>
-                        <p className="font-medium">Two-Factor Authentication</p>
-                        <p className="text-sm text-muted-foreground">Currently enabled</p>
+                        <p className="font-medium">Not configured</p>
+                        <p className="text-sm text-muted-foreground">This account does not currently have a second factor.</p>
                       </div>
                     </div>
-                    <Switch defaultChecked />
                   </CardContent>
                 </Card>
 
@@ -449,28 +536,27 @@ export default function SettingsPage() {
                     <CardDescription>Manage your active sessions</CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-4">
-                    {[
-                      { device: 'Chrome on MacOS', location: 'San Francisco, US', current: true },
-                      { device: 'Safari on iPhone', location: 'San Francisco, US', current: false },
-                    ].map((session, index) => (
-                      <div key={index} className="flex items-center justify-between p-3 rounded-lg bg-muted/50">
+                    {sessionMessage && <p role="status" className="text-sm text-destructive">{sessionMessage}</p>}
+                    {sessionsLoading ? <p className="text-sm text-muted-foreground">Loading sessions...</p> : sessions.length === 0 ? <p className="text-sm text-muted-foreground">No active sessions found.</p> : sessions.map((session) => {
+                      const current = !!currentSessionId && session.session_id === currentSessionId;
+                      return <div key={session.id} className="flex items-center justify-between p-3 rounded-lg bg-muted/50">
                         <div className="flex items-center gap-3">
                           <Globe className="h-5 w-5 text-muted-foreground" />
                           <div>
                             <p className="font-medium flex items-center gap-2">
-                              {session.device}
-                              {session.current && <Badge variant="secondary" className="text-xs">Current</Badge>}
+                              {[session.browser, session.os].filter(Boolean).join(' on ') || session.device_name || 'Unknown device'}
+                              {current && <Badge variant="secondary" className="text-xs">Current</Badge>}
                             </p>
-                            <p className="text-sm text-muted-foreground">{session.location}</p>
+                            <p className="text-sm text-muted-foreground">{session.ip_address || session.device_type || 'Location unavailable'} · Last active {formatDate(session.last_used_at)}</p>
                           </div>
                         </div>
-                        {!session.current && (
-                          <Button variant="ghost" size="sm" className="text-destructive">
+                        {!current && (
+                          <Button variant="ghost" size="sm" className="text-destructive" onClick={() => handleRevokeSession(session)}>
                             Revoke
                           </Button>
                         )}
                       </div>
-                    ))}
+                    })}
                   </CardContent>
                 </Card>
               </motion.div>
@@ -497,7 +583,11 @@ export default function SettingsPage() {
                       ].map((option) => (
                         <button
                           key={option.id}
-                          onClick={() => setTheme(option.id)}
+                          onClick={() => {
+                            setTheme(option.id);
+                            localStorage.setItem('theme', option.id);
+                            document.documentElement.classList.toggle('dark', option.id === 'dark' || (option.id === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches));
+                          }}
                           className={cn(
                             "flex flex-col items-center gap-3 p-4 rounded-xl border-2 transition-all",
                             theme === option.id
@@ -527,7 +617,7 @@ export default function SettingsPage() {
                         <p className="font-medium">Reduce Motion</p>
                         <p className="text-sm text-muted-foreground">Minimize animations</p>
                       </div>
-                      <Switch />
+                      <Switch checked={!!preferences.reduceMotion} onCheckedChange={(checked) => setPreference('reduceMotion', checked)} />
                     </div>
                     <Separator />
                     <div className="flex items-center justify-between">
@@ -535,7 +625,7 @@ export default function SettingsPage() {
                         <p className="font-medium">Compact Mode</p>
                         <p className="text-sm text-muted-foreground">Show more content on screen</p>
                       </div>
-                      <Switch />
+                      <Switch checked={!!preferences.compactMode} onCheckedChange={(checked) => setPreference('compactMode', checked)} />
                     </div>
                   </CardContent>
                 </Card>
@@ -680,15 +770,17 @@ export default function SettingsPage() {
                 <Card>
                   <CardHeader>
                     <CardTitle>Notification Preferences</CardTitle>
-                    <CardDescription>Choose how you want to be notified</CardDescription>
+                    <CardDescription>Choose which notification channels are enabled for your account.</CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-6">
+                    {notificationPrefsError && <p role="status" className="text-sm text-destructive">{notificationPrefsError}</p>}
+                    {notificationPrefsLoading && <p className="text-sm text-muted-foreground">Loading preferences...</p>}
                     {[
-                      { title: 'Email Notifications', description: 'Receive updates via email', enabled: true },
-                      { title: 'Push Notifications', description: 'Browser push notifications', enabled: true },
-                      { title: 'Agent Alerts', description: 'Get notified when agents fail', enabled: true },
-                      { title: 'Weekly Digest', description: 'Summary of your activity', enabled: false },
-                      { title: 'Marketing', description: 'Product updates and news', enabled: false },
+                      { title: 'Email notifications', description: 'Allow account notifications to be sent by email.', key: 'email_enabled', fallback: true },
+                      { title: 'Push notifications', description: 'Allow notifications through configured push subscriptions.', key: 'push_enabled', fallback: true },
+                      { title: 'In-app notifications', description: 'Show notifications in your workspace.', key: 'in_app_enabled', fallback: true },
+                      { title: 'In-app notification sound', description: 'Play a sound for in-app notifications.', key: 'in_app_sound', fallback: true },
+                      { title: 'Product updates by email', description: 'Receive optional marketing and product announcements.', key: 'email_marketing', fallback: false },
                     ].map((item, index) => (
                       <React.Fragment key={item.title}>
                         <div className="flex items-center justify-between">
@@ -696,7 +788,7 @@ export default function SettingsPage() {
                             <p className="font-medium">{item.title}</p>
                             <p className="text-sm text-muted-foreground">{item.description}</p>
                           </div>
-                          <Switch defaultChecked={item.enabled} />
+                          <Switch disabled={notificationPrefsLoading} checked={notificationPrefs[item.key] ?? item.fallback} onCheckedChange={(checked) => void handleNotificationPreferenceChange(item.key, checked)} />
                         </div>
                         {index < 4 && <Separator />}
                       </React.Fragment>
@@ -738,7 +830,7 @@ export default function SettingsPage() {
                           </p>
                         </div>
                       </div>
-                      <Button variant="outline">Manage Plan</Button>
+                      <Button variant="outline" onClick={() => router.push('/settings/billing')}>Manage Plan</Button>
                     </div>
                   </CardContent>
                 </Card>
@@ -786,38 +878,14 @@ export default function SettingsPage() {
                       <CardTitle>Team Members</CardTitle>
                       <CardDescription>Manage your team and permissions</CardDescription>
                     </div>
-                    <Button className="gap-2">
+                    <Button className="gap-2" onClick={() => router.push('/settings/team')}>
                       <Plus className="h-4 w-4" />
                       Invite Member
                     </Button>
                   </CardHeader>
                   <CardContent>
-                    {!user ? (
-                      <p className="text-sm text-muted-foreground">No team members yet</p>
-                    ) : (
-                      <div className="space-y-4">
-                        <div className="flex items-center gap-4 p-4 rounded-xl bg-muted/50">
-                          <Avatar>
-                            <AvatarImage src={user.avatar || undefined} />
-                            <AvatarFallback>{initials}</AvatarFallback>
-                          </Avatar>
-                          <div className="flex-1">
-                            <p className="font-medium">{displayName}</p>
-                            <p className="text-sm text-muted-foreground">{user.email}</p>
-                          </div>
-                          <Select defaultValue={(user.role === 'admin' ? 'admin' : 'member')}>
-                            <SelectTrigger className="w-32">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="admin">Admin</SelectItem>
-                              <SelectItem value="member">Member</SelectItem>
-                              <SelectItem value="viewer">Viewer</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      </div>
-                    )}
+                    <p className="text-sm text-muted-foreground">Manage workspaces, members, and invitations in Team Settings.</p>
+                    <Button variant="outline" onClick={() => router.push('/settings/team')}>Open Team Settings</Button>
                   </CardContent>
                 </Card>
               </motion.div>

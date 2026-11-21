@@ -118,6 +118,8 @@ class WorkflowOrchestrator:
         Returns:
             Workflow execution results
         """
+        execution_id = None
+        execution = None
         try:
             # Load workflow template
             template = get_template(workflow_id)
@@ -158,7 +160,7 @@ class WorkflowOrchestrator:
             raise
         finally:
             # Cleanup
-            if execution_id in self.active_workflows:
+            if execution_id and execution_id in self.active_workflows:
                 del self.active_workflows[execution_id]
 
     def _create_workflow_execution(
@@ -240,21 +242,17 @@ class WorkflowOrchestrator:
                 step_tasks.append((step_id, task))
 
             # Wait for all parallel steps to complete
-            for step_id, task in step_tasks:
-                try:
-                    await task
-                    completed_steps.add(step_id)
-                    logger.info(f"Step {step_id} completed successfully")
-                except Exception as e:  # noqa: BLE001
-                    logger.error(f"Step {step_id} failed: {e}")
+            outcomes = await asyncio.gather(
+                *(coro for _, coro in step_tasks), return_exceptions=True
+            )
+            for (step_id, _), outcome in zip(step_tasks, outcomes, strict=True):
+                if isinstance(outcome, BaseException):
+                    logger.error("Step %s failed: %s", step_id, outcome)
                     failed_steps.add(step_id)
-
-                    # Handle based on error handling configuration
-                    error_handling = execution.metadata.get("error_handling", {})
-                    if not error_handling.get("retry_failed_steps", True):
-                        # Stop on first failure if retries disabled
-                        execution.error = f"Step {step_id} failed: {e}"
-                        return
+                    execution.error = f"Step {step_id} failed: {outcome}"
+                    return
+                completed_steps.add(step_id)
+                logger.info("Step %s completed successfully", step_id)
 
             # Send progress update
             if callback:
@@ -308,7 +306,11 @@ class WorkflowOrchestrator:
 
             # Retry logic
             error_handling = execution.metadata.get("error_handling", {})
-            max_retries = error_handling.get("max_retries", 3)
+            max_retries = (
+                error_handling.get("max_retries", 3)
+                if error_handling.get("retry_failed_steps", True)
+                else 0
+            )
 
             if step.retry_count < max_retries:
                 step.retry_count += 1
@@ -534,17 +536,27 @@ class WorkflowOrchestrator:
     ) -> Task:
         """Create a task record in the database"""
 
-        session = None
         if execution.session_id:
-            session = await sync_to_async(Session.objects.get)(id=execution.session_id)
+            session = await sync_to_async(Session.objects.get)(
+                id=execution.session_id, user_id=execution.user_id
+            )
+        else:
+            session = await sync_to_async(Session.objects.create)(
+                name=f"Workflow: {execution.workflow_name}",
+                user_id=execution.user_id,
+            )
+            # Reuse one session for all steps in this execution.
+            execution.session_id = str(session.id)
 
         task = await sync_to_async(Task.objects.create)(
-            name=step.name,
+            title=step.name,
+            task_type=f"workflow_{step.agent_type}",
             description=f"Workflow: {execution.workflow_name}, Step: {step.id}",
             assigned_agent=agent,
             session=session,
+            created_by_id=execution.user_id,
             status=TaskStatus.IN_PROGRESS,
-            priority=TaskPriority.MEDIUM,
+            priority=TaskPriority.NORMAL,
             input_data={
                 "workflow_id": execution.workflow_id,
                 "step_id": step.id,
@@ -566,7 +578,7 @@ class WorkflowOrchestrator:
     def _update_task_failed(self, task: Task, error: str):
         """Update task as failed"""
         task.status = TaskStatus.FAILED
-        task.error_message = error
+        task.output_data = {"error": error}
         task.completed_at = timezone.now()
         task.save()
 

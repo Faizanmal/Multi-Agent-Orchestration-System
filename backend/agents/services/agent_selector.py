@@ -26,6 +26,7 @@ class SmartAgentSelector:
         task_description: str,
         requirements: dict | None = None,
         exclude_agents: list[str] | None = None,
+        owner_id: str | None = None,
     ) -> Agent | None:
         """
         Select the best available agent for a given task.
@@ -43,7 +44,9 @@ class SmartAgentSelector:
         exclude_agents = exclude_agents or []
 
         # Get available agents
-        available_agents = self._get_available_agents(task_type, exclude_agents)
+        available_agents = self._get_available_agents(
+            task_type, exclude_agents, owner_id
+        )
 
         if not available_agents:
             logger.warning(f"No available agents found for task type: {task_type}")
@@ -67,7 +70,10 @@ class SmartAgentSelector:
         return best_agent
 
     def _get_available_agents(
-        self, task_type: str, exclude_agents: list[str]
+        self,
+        task_type: str,
+        exclude_agents: list[str],
+        owner_id: str | None = None,
     ) -> list[Agent]:
         """Get all available agents that can handle the task type."""
 
@@ -97,6 +103,8 @@ class SmartAgentSelector:
 
         if exclude_agents:
             query &= ~Q(id__in=exclude_agents)
+        if owner_id:
+            query &= Q(owner_id=owner_id)
 
         return Agent.objects.filter(query)
 
@@ -156,7 +164,10 @@ class SmartAgentSelector:
         """Score agent based on historical performance."""
         try:
             performance_data = self.performance_tracker.get_agent_performance(
-                agent.id, task_type=task_type, days=30
+                agent.id,
+                task_type=task_type,
+                days=30,
+                user_id=str(agent.owner_id),
             )
 
             if not performance_data:
@@ -224,11 +235,15 @@ class SmartAgentSelector:
         return max(score, 0.0)
 
     def get_agent_recommendations(
-        self, task_type: str, task_description: str, count: int = 3
+        self,
+        task_type: str,
+        task_description: str,
+        count: int = 3,
+        owner_id: str | None = None,
     ) -> list[tuple[Agent, float]]:
         """Get top N agent recommendations with scores."""
 
-        available_agents = self._get_available_agents(task_type, [])
+        available_agents = self._get_available_agents(task_type, [], owner_id)
         scored_agents = []
 
         for agent in available_agents:

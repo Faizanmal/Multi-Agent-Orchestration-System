@@ -50,5 +50,6 @@ MIGRATION_MODULES = {
         "integrations",
         "feedback",
         "billing",
+        "orchestration_contracts",
     )
 }

@@ -68,7 +68,11 @@ class PerformanceTracker:
             logger.error(f"Error tracking task execution: {e}")
 
     def get_agent_performance(
-        self, agent_id: str, task_type: str | None = None, days: int = 30
+        self,
+        agent_id: str,
+        task_type: str | None = None,
+        days: int = 30,
+        user_id: str | None = None,
     ) -> dict:
         """Get comprehensive performance metrics for an agent."""
 
@@ -82,6 +86,8 @@ class PerformanceTracker:
             if days:
                 since_date = timezone.now() - timedelta(days=days)
                 query &= Q(start_time__gte=since_date)
+            if user_id:
+                query &= Q(task__created_by_id=user_id)
 
             executions = TaskExecution.objects.filter(query)
 
@@ -117,7 +123,9 @@ class PerformanceTracker:
                 error_types[error_type] = error_types.get(error_type, 0) + 1
 
             # Performance trends (last 7 days vs previous 7 days)
-            recent_performance = self._get_trend_comparison(agent_id, task_type, 7, 14)
+            recent_performance = self._get_trend_comparison(
+                agent_id, task_type, 7, 14, user_id=user_id
+            )
 
             return {
                 "agent_id": agent_id,
@@ -138,13 +146,15 @@ class PerformanceTracker:
             logger.error(f"Error getting agent performance: {e}")
             return {}
 
-    def get_system_performance(self, days: int = 7) -> dict:
+    def get_system_performance(self, days: int = 7, user_id: str | None = None) -> dict:
         """Get overall system performance metrics."""
 
         try:
             since_date = timezone.now() - timedelta(days=days)
 
             executions = TaskExecution.objects.filter(start_time__gte=since_date)
+            if user_id:
+                executions = executions.filter(task__created_by_id=user_id)
 
             if not executions.exists():
                 return {}
@@ -156,8 +166,13 @@ class PerformanceTracker:
 
             # Agent performance comparison
             agent_performance = []
-            for agent in Agent.objects.filter(is_active=True):
-                perf = self.get_agent_performance(str(agent.id), days=days)
+            agents = Agent.objects.filter(is_active=True)
+            if user_id:
+                agents = agents.filter(owner_id=user_id)
+            for agent in agents:
+                perf = self.get_agent_performance(
+                    str(agent.id), days=days, user_id=user_id
+                )
                 if perf:
                     agent_performance.append(
                         {
@@ -362,7 +377,12 @@ class PerformanceTracker:
             logger.error(f"Error updating agent metrics: {e}")
 
     def _get_trend_comparison(
-        self, agent_id: str, task_type: str, recent_days: int, comparison_days: int
+        self,
+        agent_id: str,
+        task_type: str,
+        recent_days: int,
+        comparison_days: int,
+        user_id: str | None = None,
     ) -> dict:
         """Compare recent performance with previous period."""
 
@@ -376,6 +396,8 @@ class PerformanceTracker:
             recent_query = Q(agent_id=agent_id, start_time__gte=recent_start)
             if task_type:
                 recent_query &= Q(task_type=task_type)
+            if user_id:
+                recent_query &= Q(task__created_by_id=user_id)
 
             recent_executions = TaskExecution.objects.filter(recent_query)
             recent_success_rate = self._calculate_success_rate(recent_executions)
@@ -388,6 +410,8 @@ class PerformanceTracker:
             )
             if task_type:
                 comparison_query &= Q(task_type=task_type)
+            if user_id:
+                comparison_query &= Q(task__created_by_id=user_id)
 
             comparison_executions = TaskExecution.objects.filter(comparison_query)
             comparison_success_rate = self._calculate_success_rate(

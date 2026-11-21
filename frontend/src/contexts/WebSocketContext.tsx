@@ -2,8 +2,9 @@
 
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { useWebSocket } from '@/hooks/useWebSocket';
+import { getWebSocketBaseUrl } from '@/lib/websocket-url';
 import { useAgent } from './AgentContext';
-import { getSessions, createSession } from '@/lib/api';
+import apiClient, { getSessions, createSession } from '@/lib/api';
 import type { Session } from '@/lib/api';
 
 interface WebSocketMessage {
@@ -98,7 +99,7 @@ interface ChatMessage {
 
 interface WebSocketContextType {
   isConnected: boolean;
-  sendChatMessage: (content: string, userId?: string) => void;
+  sendChatMessage: (content: string) => Promise<void>;
   messages: ChatMessage[];
   connectionStatus: 'connecting' | 'connected' | 'disconnected' | 'error';
   sessionId: string;
@@ -122,98 +123,95 @@ interface WebSocketProviderProps {
 }
 
 export function WebSocketProvider({ children }: WebSocketProviderProps) {
-  // Initialize with a default session ID, will be replaced with actual session
-  const [sessionId, setSessionId] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('currentSessionId');
-      return stored || 'initializing...';
-    }
-    return 'initializing...';
-  });
+  // Always validate the saved session against the signed-in user's sessions.
+  const [sessionId, setSessionId] = useState('initializing...');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   
   // Initialize session with backend API
   useEffect(() => {
     const initializeSession = async () => {
       try {
-        console.log('🚀 Initializing session...');
         
         // First, try to get existing sessions
         const sessionsResponse = await getSessions();
-        console.log('📋 Found sessions:', sessionsResponse.results);
         
-        // Look for existing default session
-        let targetSession = sessionsResponse.results.find((s: Session) => 
-          s.name === 'default-session' || s.name.includes('default')
-        );
-        
-        if (!targetSession && sessionsResponse.results.length > 0) {
-          // Use the first available session
-          targetSession = sessionsResponse.results[0];
-          console.log('✅ Using first available session:', targetSession);
-        } else if (!targetSession) {
-          // Only create if no sessions exist at all
-          console.log('📝 Creating new default session...');
-          targetSession = await createSession({ name: `default-session-${Date.now()}` });
-          console.log('✅ Session created:', targetSession);
-        } else {
-          console.log('✅ Using existing default session:', targetSession);
+        const sessions = sessionsResponse.results;
+        let savedSessionId = '';
+        try {
+          savedSessionId = localStorage.getItem('currentSessionId') || '';
+        } catch {
+          // Browser storage may be unavailable; choose from server sessions.
         }
-        
+
+        // Reuse a saved session only when it belongs to this account and is active.
+        let targetSession = sessions.find((s: Session) =>
+          s.id === savedSessionId && s.is_active
+        );
+
+        if (!targetSession) targetSession = sessions.find((s: Session) =>
+          s.is_active && (s.name === 'default-session' || s.name.includes('default'))
+        );
+
+        if (!targetSession) targetSession = sessions.find((s: Session) => s.is_active);
+
+        if (!targetSession) {
+          targetSession = await createSession({ name: `default-session-${Date.now()}` });
+        }
+
+        setMessages(() => {
+          try {
+            const saved = localStorage.getItem(`chatMessages:${targetSession!.id}`);
+            if (!saved) return [];
+            const parsed = JSON.parse(saved);
+            return Array.isArray(parsed) ? parsed : [];
+          } catch {
+            return [];
+          }
+        });
         setSessionId(targetSession.id);
-        localStorage.setItem('currentSessionId', targetSession.id);
-        console.log('🎯 Session ID set to:', targetSession.id);
-        
+        try {
+          localStorage.setItem('currentSessionId', targetSession.id);
+        } catch {
+          // The server session remains usable when browser storage is disabled.
+        }
       } catch (error) {
-        console.error('❌ Failed to initialize session:', error);
-        // Fallback: generate a UUID (this won't work for API calls but prevents crashes)
-        const fallbackId = crypto.randomUUID();
-        setSessionId(fallbackId);
-        localStorage.setItem('currentSessionId', fallbackId);
+        console.error('Failed to initialize chat session:', error);
+        setMessages(prev => [...prev, {
+          id: `system-${Date.now()}`,
+          content: 'Could not load your chat session. Check your connection and refresh to try again.',
+          sender: 'system', timestamp: new Date().toISOString(), type: 'system',
+        }]);
       }
     };
-    
-    if (sessionId === 'initializing...') {
-      initializeSession();
-    }
-  }, [sessionId]);
-  
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    // Load messages from localStorage on initial render
-    if (typeof window !== 'undefined') {
-      const savedMessages = localStorage.getItem('chatMessages');
-      if (savedMessages) {
-        try {
-          return JSON.parse(savedMessages);
-        } catch (e) {
-          console.error('Failed to parse saved messages', e);
-        }
-      }
-    }
-    return [];
-  });
+
+    initializeSession();
+  }, []);
+
   const { addMessage } = useAgent();
 
   // Save messages to localStorage whenever they change
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      localStorage.setItem('chatMessages', JSON.stringify(messages));
-      localStorage.setItem('currentSessionId', sessionId);
+      try {
+        if (sessionId !== 'initializing...') {
+          localStorage.setItem(`chatMessages:${sessionId}`, JSON.stringify(messages));
+          localStorage.setItem('currentSessionId', sessionId);
+        }
+      } catch {
+        // Chat remains usable when browser storage is disabled or full.
+      }
     }
   }, [messages, sessionId]);
 
   // WebSocket URL construction - using the correct path for session-based WebSocket
   // Only create WebSocket URL if session is properly initialized
   const wsUrl = sessionId !== 'initializing...' ? 
-    `${process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:8000'}/ws/session/${sessionId}/` : 
+    `${getWebSocketBaseUrl()}/ws/session/${sessionId}/` :
     '';
     
   // Debug WebSocket URL construction
   useEffect(() => {
     if (wsUrl && sessionId !== 'initializing...') {
-      console.log('🔗 WebSocket URL constructed:', wsUrl);
-      console.log('🆔 Session ID type:', typeof sessionId, 'value:', sessionId);
-      console.log('📏 Session ID length:', sessionId.length);
-      console.log('✅ UUID format check:', /^[0-9a-f-]{36}$/.test(sessionId));
     }
   }, [wsUrl, sessionId]);
 
@@ -222,11 +220,9 @@ export function WebSocketProvider({ children }: WebSocketProviderProps) {
   }, []);
 
   const handleMessage = useCallback((message: WebSocketMessageType) => {
-    console.log('Received WebSocket message:', message);
 
     switch (message.type) {
       case 'connection_established':
-        console.log('Connection established for session:', (message as ConnectionEstablishedWebSocket).session_id);
         break;
 
       case 'chat_message':
@@ -236,7 +232,8 @@ export function WebSocketProvider({ children }: WebSocketProviderProps) {
           content: chatMessage.message.content,
           sender: chatMessage.message.sender,
           timestamp: chatMessage.message.timestamp,
-          type: chatMessage.message.sender === 'Anonymous' || chatMessage.message.sender === 'user' ? 'user' : 'agent'
+          // SessionConsumer emits chat_message for user-authored messages; agent replies use agent_response.
+          type: 'user'
         };
         setMessages(prev => [...prev, chatMsg]);
         
@@ -269,7 +266,6 @@ export function WebSocketProvider({ children }: WebSocketProviderProps) {
         break;
 
       case 'stream_start':
-        console.log('Stream started:', (message as StreamStartWebSocket).message);
         // Add system message for stream start
         const streamStartMsg: ChatMessage = {
           id: `stream-start-${Date.now()}`,
@@ -282,12 +278,10 @@ export function WebSocketProvider({ children }: WebSocketProviderProps) {
         break;
 
       case 'stream_chunk':
-        console.log('Stream chunk:', (message as StreamChunkWebSocket).chunk);
         // Handle streaming response
         break;
 
       case 'stream_end':
-        console.log('Stream ended');
         // Add system message for stream end
         const streamEndMsg: ChatMessage = {
           id: `stream-end-${Date.now()}`,
@@ -314,7 +308,6 @@ export function WebSocketProvider({ children }: WebSocketProviderProps) {
 
       case 'task_completed':
         const taskMessage = message as TaskCompletedWebSocket;
-        console.log('Task completed:', taskMessage);
         const taskMsg: ChatMessage = {
           id: `task-${Date.now()}`,
           content: `Task completed: ${taskMessage.result || 'Task finished successfully'}`,
@@ -341,11 +334,9 @@ export function WebSocketProvider({ children }: WebSocketProviderProps) {
 
       case 'pong':
         // Pong messages are handled by the WebSocket hook
-        console.log('Pong received - connection is alive');
         break;
 
       default:
-        console.log('Unhandled message type:', message.type);
         // Handle unknown message types as system messages
         const unknownMsg: ChatMessage = {
           id: `unknown-${Date.now()}`,
@@ -362,48 +353,65 @@ export function WebSocketProvider({ children }: WebSocketProviderProps) {
     url: wsUrl, // Will be empty string during initialization
     onMessage: handleMessage,
     onConnect: () => {
-      console.log('✅ WebSocket connected to session:', sessionId);
-      console.log('🔗 WebSocket URL was:', wsUrl);
     },
     onDisconnect: () => {
-      console.log('❌ WebSocket disconnected from session:', sessionId);
-      console.log('🔗 WebSocket URL was:', wsUrl);
     },
     onError: () => {
       // Error handling without using the error parameter
     },
   });
 
-  const sendChatMessage = useCallback((content: string, userId?: string) => {
-    const message = {
-      type: 'chat_message',
-      content,
-      user_id: userId || '1', // Default user ID
-      message_type: 'text',
-      metadata: {}
-    };
-    
-    console.log('📤 Attempting to send message:', content);
-    console.log('🔌 WebSocket connected:', connectionStatus === 'connected');
-    console.log('🆔 Session ID:', sessionId);
-    
-    if (connectionStatus === 'connected' && sendMessage) {
-      console.log('📡 Sending via WebSocket');
-      sendMessage(message);
-    } else {
-      console.warn('❌ WebSocket not connected, adding system message');
-      
-      // Add a system message to show the issue
-      const systemMessage: ChatMessage = {
-        id: `system-${Date.now()}`,
-        content: `Message "${content}" could not be sent via WebSocket (status: ${connectionStatus}). Use Enhanced Chat for HTTP fallback.`,
-        sender: 'system',
-        timestamp: new Date().toISOString(),
-        type: 'system'
-      };
-      setMessages(prev => [...prev, systemMessage]);
+  const sendChatMessage = useCallback(async (content: string) => {
+    const messageContent = content.trim();
+    if (!messageContent) return;
+
+    if (connectionStatus === 'connected') {
+      sendMessage({ type: 'chat_message', content: messageContent, message_type: 'text', metadata: {} });
+      return;
     }
-  }, [sendMessage, connectionStatus, sessionId]);
+
+    if (!sessionId || sessionId === 'initializing...') {
+      setMessages(prev => [...prev, {
+        id: `system-${Date.now()}`,
+        content: 'Your chat is still initializing. Please try sending again in a moment.',
+        sender: 'system', timestamp: new Date().toISOString(), type: 'system',
+      }]);
+      return;
+    }
+
+    const optimisticId = `pending-${Date.now()}`;
+    const userMessage: ChatMessage = {
+      id: optimisticId, content: messageContent, sender: 'You',
+      timestamp: new Date().toISOString(), type: 'user',
+    };
+    setMessages(prev => [...prev, userMessage]);
+    addMessage({ content: messageContent, sender: 'You', type: 'text' });
+
+    try {
+      const response = await apiClient.sendMessage(sessionId, { content: messageContent, message_type: 'text' });
+      const responseTo = typeof response.metadata?.response_to === 'string' ? response.metadata.response_to : undefined;
+      const agentMessage: ChatMessage = {
+        id: response.id || `agent-${Date.now()}`,
+        content: response.content,
+        sender: 'agent',
+        timestamp: response.created_at,
+        type: 'agent',
+        agentName: 'AI Assistant',
+      };
+      setMessages(prev => prev.map(message => message.id === optimisticId
+        ? { ...message, id: responseTo || optimisticId }
+        : message
+      ).concat(agentMessage));
+      addMessage({ content: agentMessage.content, sender: 'AI Assistant', type: 'text' });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'The message could not be sent.';
+      setMessages(prev => [...prev, {
+        id: `system-${Date.now()}`,
+        content: `Message not sent: ${detail}`,
+        sender: 'system', timestamp: new Date().toISOString(), type: 'system',
+      }]);
+    }
+  }, [sendMessage, connectionStatus, sessionId, addMessage]);
 
   const sendPing = useCallback(() => {
     const pingMessage = {
