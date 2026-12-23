@@ -105,6 +105,7 @@ services:
 
   celery_worker:
     image: multi-agent-backend:latest
+    pull_policy: never
     container_name: multi-agent-celery
     restart: unless-stopped
     mem_limit: 512m
@@ -136,6 +137,7 @@ services:
 
   celery_beat:
     image: multi-agent-backend:latest
+    pull_policy: never
     container_name: multi-agent-celery-beat
     restart: unless-stopped
     mem_limit: 256m
