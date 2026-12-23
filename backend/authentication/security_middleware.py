@@ -34,6 +34,9 @@ class RateLimitMiddleware:
         }
 
     def __call__(self, request):
+        if request.method == "OPTIONS" or request.path.startswith("/health/"):
+            return self.get_response(request)
+
         if not self._check_rate_limit(request):
             return JsonResponse(
                 {
@@ -64,7 +67,7 @@ class RateLimitMiddleware:
         """Extract client IP address"""
         x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
         if x_forwarded_for:
-            ip = x_forwarded_for.split(",")[0]
+            ip = x_forwarded_for.split(",")[0].strip()
         else:
             ip = request.META.get("REMOTE_ADDR")
         return ip
@@ -215,7 +218,7 @@ class AuditLoggingMiddleware:
         """Extract client IP address"""
         x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
         if x_forwarded_for:
-            ip = x_forwarded_for.split(",")[0]
+            ip = x_forwarded_for.split(",")[0].strip()
         else:
             ip = request.META.get("REMOTE_ADDR")
         return ip
@@ -273,7 +276,7 @@ class IPWhitelistMiddleware:
         """Extract client IP address"""
         x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
         if x_forwarded_for:
-            ip = x_forwarded_for.split(",")[0]
+            ip = x_forwarded_for.split(",")[0].strip()
         else:
             ip = request.META.get("REMOTE_ADDR")
         return ip

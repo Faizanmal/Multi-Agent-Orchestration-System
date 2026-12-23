@@ -81,14 +81,25 @@ class RateLimitMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
+    @staticmethod
+    def _get_client_ip(request):
+        x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
+        if x_forwarded_for:
+            return x_forwarded_for.split(",")[0].strip()
+        return request.META.get("REMOTE_ADDR")
+
     def __call__(self, request):
+        # Never rate-limit health checks or CORS preflight requests
+        if request.method == "OPTIONS" or request.path.startswith("/health/"):
+            return self.get_response(request)
+
         from real_time_performance.services import get_cache_service
 
-        # Get user identifier
+        # Get user identifier (respect X-Forwarded-For behind reverse proxies like Caddy)
         user_id = (
             str(request.user.id)
             if request.user.is_authenticated
-            else request.META.get("REMOTE_ADDR")
+            else self._get_client_ip(request)
         )
 
         if user_id:
@@ -118,7 +129,9 @@ class RateLimitMiddleware:
     def _get_rate_limit(self, user):
         """Get rate limit for user"""
         if not user.is_authenticated:
-            return 100  # Anonymous users
+            import os
+
+            return int(os.getenv("ANON_RATE_LIMIT_PER_HOUR", "1000"))
 
         # Based on subscription tier
         tier_limits = {"free": 1000, "pro": 10000, "premium": 100000}
