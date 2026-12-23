@@ -89,6 +89,11 @@ def select_workspace_view(request):
         .first()
     )
     if not membership:
+        from authentication.audit_stream import append_event
+        source_workspace_id = WorkspaceMembership.objects.filter(user=request.user).values_list("workspace_id", flat=True).first()
+        append_event(event_type="security.cross_tenant_idor", action="workspace_select_denied",
+                     user=request.user, workspace_id=source_workspace_id, outcome="denied", severity="high", target_type="workspace",
+                     target_id=workspace_id, metadata={"reason": "membership_required", "requested_workspace_id": workspace_id})
         return Response(
             {"error": "workspace_not_found"},
             status=status.HTTP_404_NOT_FOUND,
@@ -98,6 +103,10 @@ def select_workspace_view(request):
         str(membership.workspace_id),
         _ACTIVE_WS_CACHE_TTL,
     )
+    from authentication.audit_stream import append_event
+    append_event(event_type="workspace.access_selected", action="workspace_selected",
+                 user=request.user, workspace_id=membership.workspace_id, target_type="workspace",
+                 target_id=membership.workspace_id)
     return Response(
         {
             "active_workspace_id": str(membership.workspace_id),

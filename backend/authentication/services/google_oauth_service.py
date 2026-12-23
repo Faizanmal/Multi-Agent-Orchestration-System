@@ -8,11 +8,14 @@ Flow:
   4. Backend exchanges code, verifies ID token, resolves user, issues JWT pair
 """
 
+import base64
+import hashlib
 import logging
 import os
 import secrets
 import uuid
 from datetime import timedelta
+from urllib.parse import urlencode
 
 import requests as http_requests
 from django.conf import settings
@@ -67,11 +70,13 @@ def build_authorization_url(
 
     state = secrets.token_urlsafe(32)
     code_verifier = secrets.token_urlsafe(64)
+    nonce = secrets.token_urlsafe(32)
 
     OAuthState.objects.create(
         state=state,
         provider="google",
         code_verifier=code_verifier,
+        nonce=nonce,
         redirect_uri=_callback_url(),
         user_id=uuid.UUID(link_user_id) if link_user_id else None,
         ip_address=_get_ip(request),
@@ -84,11 +89,17 @@ def build_authorization_url(
         "response_type": "code",
         "scope": "openid email profile",
         "state": state,
+        "code_challenge": base64.urlsafe_b64encode(
+            hashlib.sha256(code_verifier.encode()).digest()
+        )
+        .decode()
+        .rstrip("="),
+        "code_challenge_method": "S256",
         "access_type": "offline",
         "prompt": "select_account",
-        "nonce": secrets.token_urlsafe(16),
+        "nonce": nonce,
     }
-    query = "&".join(f"{k}={v}" for k, v in params.items())
+    query = urlencode(params)
     return f"{GOOGLE_AUTH_URL}?{query}", state
 
 
@@ -109,24 +120,34 @@ def handle_callback(code: str, state: str, request=None):
     except OAuthState.DoesNotExist:
         raise ValueError("Invalid OAuth state parameter.")
 
-    if not state_record.is_valid():
+    if not state_record.is_valid() or state_record.redirect_uri != _callback_url():
         raise ValueError("OAuth state has expired or already been used.")
 
-    state_record.used = True
-    state_record.save(update_fields=["used"])
+    from django.db import transaction
 
-    token_data = _exchange_code(code, state_record.redirect_uri or _callback_url())
+    with transaction.atomic():
+        claimed = OAuthState.objects.filter(
+            pk=state_record.pk, used=False, expires_at__gt=timezone.now()
+        ).update(used=True)
+    if not claimed:
+        raise ValueError("OAuth state has expired or already been used.")
+
+    token_data = _exchange_code(
+        code, state_record.redirect_uri or _callback_url(), state_record.code_verifier
+    )
     id_token = token_data.get("id_token")
     if not id_token:
         raise ValueError("No id_token in Google response.")
 
     user_info = _verify_id_token(id_token)
+    if not state_record.nonce or user_info.get("nonce") != state_record.nonce:
+        raise ValueError("Google OAuth nonce validation failed.")
     link_user_id = state_record.user_id
 
     return _resolve_user(user_info, link_user_id=link_user_id, request=request)
 
 
-def _exchange_code(code: str, redirect_uri: str) -> dict:
+def _exchange_code(code: str, redirect_uri: str, code_verifier: str = "") -> dict:
     resp = http_requests.post(
         GOOGLE_TOKEN_URL,
         data={
@@ -135,11 +156,12 @@ def _exchange_code(code: str, redirect_uri: str) -> dict:
             "client_secret": _client_secret(),
             "redirect_uri": redirect_uri,
             "grant_type": "authorization_code",
+            "code_verifier": code_verifier,
         },
         timeout=10,
     )
     if not resp.ok:
-        logger.warning("Google token exchange failed: %s", resp.text)
+        logger.warning("Google token exchange failed with HTTP %s.", resp.status_code)
         raise ValueError("Google token exchange failed.")
     return resp.json()
 
@@ -153,9 +175,9 @@ def _verify_id_token(id_token: str) -> dict:
         request_obj = google_requests.Request()
         info = google_id_token.verify_oauth2_token(id_token, request_obj, _client_id())
         return info
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Google ID token verification failed: %s", exc)
-        raise ValueError(f"Google ID token is invalid: {exc}")
+    except Exception as exc:
+        logger.warning("Google ID token verification failed (%s).", type(exc).__name__)
+        raise ValueError("Google ID token is invalid.") from exc
 
 
 def _resolve_user(user_info: dict, link_user_id=None, request=None):

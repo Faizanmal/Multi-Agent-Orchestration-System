@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from 'react';
+import { getAccessToken } from '@/lib/access-token';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -12,6 +13,13 @@ import { AppLayout } from '@/components/layout/AppLayout';
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 const PRO_PRICE_ID = process.env.NEXT_PUBLIC_STRIPE_PRICE_PRO || '';
 const PREMIUM_PRICE_ID = process.env.NEXT_PUBLIC_STRIPE_PRICE_PREMIUM || '';
+type UsageMetric = { used?: number; limit?: number; measured?: boolean; coverage?: string };
+type Invoice = { stripe_invoice_id?: string; status?: string; created_at: string; currency?: string; amount_paid?: number; amount_due?: number };
+const selectedWorkspaceHeader = (): Record<string, string> => {
+  const workspaceId = typeof window === 'undefined' ? null : localStorage.getItem('ia_workspace_hint_v1');
+  if (!workspaceId) return {};
+  return { 'X-Workspace-ID': workspaceId };
+};
 
 export default function BillingSettingsPage() {
   const [isUpgrading, setIsUpgrading] = useState(false);
@@ -21,24 +29,41 @@ export default function BillingSettingsPage() {
   const [totalMessages, setTotalMessages] = useState('100');
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [billingLoaded, setBillingLoaded] = useState(false);
+  const [usageDetails, setUsageDetails] = useState<Record<string, UsageMetric>>({});
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [paymentStatus, setPaymentStatus] = useState<string | null>(null);
+  const [periodEnd, setPeriodEnd] = useState<string | null>(null);
+  const [billingError, setBillingError] = useState(false);
 
   useEffect(() => {
     const load = async () => {
       try {
-        const token = localStorage.getItem('access_token');
+        const token = getAccessToken();
         const res = await fetch(`${API_BASE}/api/billing/status/`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...selectedWorkspaceHeader() },
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          setBillingError(true);
+          return;
+        }
         const data = await res.json();
+        if (!data.usage || data.usage.measured !== true) {
+          setBillingError(true);
+          return;
+        }
+        setBillingError(false);
         setPlan(data.plan || 'free');
+        setPaymentStatus(data.subscription_status || null);
+        setPeriodEnd(data.current_period_end || null);
+        setUsageDetails(data.usage || {});
+        setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
         setUsagePercentage(data.usage?.percentage ?? 0);
         // Backend meters messages; fields are still named *_tokens for API compat
         setUsedMessages(Number(data.usage?.used_tokens ?? data.usage?.used ?? 0).toLocaleString());
         setTotalMessages(Number(data.usage?.total_tokens ?? data.usage?.limit ?? 100).toLocaleString());
         setStripeConfigured(!!data.stripe_configured);
       } catch {
-        /* keep defaults */
+        setBillingError(true);
       } finally {
         setBillingLoaded(true);
       }
@@ -55,12 +80,13 @@ export default function BillingSettingsPage() {
     try {
       const { trackEvent } = await import('@/lib/analytics');
       trackEvent('upgrade_clicked', { source: 'billing_page', priceId });
-      const token = localStorage.getItem('access_token');
+      const token = getAccessToken();
       const response = await fetch(`${API_BASE}/api/billing/create-checkout-session/`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...selectedWorkspaceHeader(),
         },
         body: JSON.stringify({ priceId }),
       });
@@ -85,12 +111,13 @@ export default function BillingSettingsPage() {
   const handleManageBilling = async () => {
     setIsUpgrading(true);
     try {
-      const token = localStorage.getItem('access_token');
+      const token = getAccessToken();
       const response = await fetch(`${API_BASE}/api/billing/customer-portal/`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...selectedWorkspaceHeader(),
         },
         body: JSON.stringify({}),
       });
@@ -131,7 +158,7 @@ export default function BillingSettingsPage() {
                   <CardDescription>Resets on the 1st of each month</CardDescription>
                 </div>
                 <Badge variant="outline" className="bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 border-blue-200 dark:border-blue-800">
-                  {currentPlan} Plan
+                  {!billingLoaded ? 'Loading…' : billingError ? 'Unavailable' : `${currentPlan} Plan`}
                 </Badge>
               </div>
             </CardHeader>
@@ -139,10 +166,17 @@ export default function BillingSettingsPage() {
               <div className="mb-2 flex items-center justify-between text-sm">
                 <span className="font-medium text-slate-700 dark:text-slate-300">Messages this month</span>
                 <span className="font-semibold text-slate-900 dark:text-white">
-                  {usedMessages} <span className="text-muted-foreground font-normal">/ {totalMessages}</span>
+                  {!billingLoaded ? 'Loading…' : billingError ? 'Unavailable' : <>{usedMessages} <span className="text-muted-foreground font-normal">/ {totalMessages}</span></>}
                 </span>
               </div>
-              <Progress value={usagePercentage} className={`h-3 ${usagePercentage > 80 ? 'bg-red-100 dark:bg-red-950/50 [&>div]:bg-red-500' : ''}`} />
+              {!billingError && <Progress value={billingLoaded ? usagePercentage : 0} className={`h-3 ${usagePercentage > 80 ? 'bg-red-100 dark:bg-red-950/50 [&>div]:bg-red-500' : ''}`} />}
+              {billingLoaded && !billingError && <div className="mt-4 grid gap-2 border-t pt-4 text-sm sm:grid-cols-2">
+                <p>Workflow runs: <b>{Number(usageDetails.runs?.used ?? 0).toLocaleString()}</b> / {Number(usageDetails.runs?.limit ?? 0).toLocaleString()} measured</p>
+                <p>Tool invocations: <b>{Number(usageDetails.tool_invocations?.used ?? 0).toLocaleString()}</b> / {Number(usageDetails.tool_invocations?.limit ?? 0).toLocaleString()} measured</p>
+                <p>AI tokens: {usageDetails.ai_tokens?.measured ? `${Number(usageDetails.ai_tokens.used).toLocaleString()} / ${Number(usageDetails.ai_tokens.limit).toLocaleString()} · ${usageDetails.ai_tokens.coverage}` : 'Not measured for all providers'}</p>
+                <p>Storage: {usageDetails.storage_bytes?.measured ? `${Number(usageDetails.storage_bytes.used).toLocaleString()} bytes measured` : 'Usage measurement unavailable'}</p>
+              </div>}
+              {billingError ? <p className="mt-3 text-sm text-muted-foreground">Verified usage is unavailable. No totals are shown.</p> : <p className="mt-3 text-xs text-muted-foreground">Provider usage is measured platform consumption; it is not an estimate of or equivalent to your Stripe invoice total.</p>}
 
               {usagePercentage > 80 && (
                 <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/30 rounded-md flex items-start gap-3">
@@ -174,7 +208,7 @@ export default function BillingSettingsPage() {
                   ? 'Paid billing is unavailable right now.'
                   : plan === 'free'
                     ? 'A payment method is collected when you start a paid plan.'
-                    : 'Manage payment details in the billing portal.'}
+                    : `Payment status: ${paymentStatus || 'unknown'}${periodEnd ? ` · period ends ${new Date(periodEnd).toLocaleDateString()}` : ''}`}
               </p>
               <Button variant="outline" className="w-full" disabled={!billingLoaded || !stripeConfigured || plan === 'free' || isUpgrading} onClick={handleManageBilling}>
                 {isUpgrading ? 'Opening…' : 'Manage billing'}
@@ -182,6 +216,14 @@ export default function BillingSettingsPage() {
             </CardContent>
           </Card>
         </div>
+
+        <Card className="mb-10">
+          <CardHeader><CardTitle>Recent invoices</CardTitle><CardDescription>Amounts below come from Stripe invoice records.</CardDescription></CardHeader>
+          <CardContent>
+            {billingError ? <p className="text-sm text-muted-foreground">Invoice data is unavailable.</p> : invoices.length ? <ul className="divide-y">{invoices.map((invoice) => <li key={invoice.stripe_invoice_id} className="flex items-center justify-between gap-4 py-3 text-sm"><span>{String(invoice.status).replaceAll('_', ' ')} · {new Date(invoice.created_at).toLocaleDateString()}</span><span className="font-medium">{String(invoice.currency || 'usd').toUpperCase()} {Number(invoice.amount_paid).toFixed(2)} paid / {Number(invoice.amount_due).toFixed(2)} due</span></li>)}</ul> : <p className="text-sm text-muted-foreground">No invoice records are available.</p>}
+          </CardContent>
+        </Card>
+        <p className="mb-8 text-sm text-muted-foreground">After a downgrade or cancellation, existing runs remain available to view and export. New runs and tool actions are checked against the active workspace plan and limits.</p>
 
         <div className="mb-6">
           <h2 className="text-2xl font-bold tracking-tight">Upgrade Your Plan</h2>

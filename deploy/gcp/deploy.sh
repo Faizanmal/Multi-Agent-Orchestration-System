@@ -72,6 +72,15 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${RUNTIME_SA}" \
   --role="roles/secretmanager.secretAccessor" \
   --quiet >/dev/null || true
+if [[ -n "${CREDENTIALS_KMS_KEY_NAME:-}" ]]; then
+  KMS_LOCATION="$(cut -d/ -f4 <<<"${CREDENTIALS_KMS_KEY_NAME}")"
+  KMS_KEY_RING="$(cut -d/ -f6 <<<"${CREDENTIALS_KMS_KEY_NAME}")"
+  KMS_KEY="$(cut -d/ -f8 <<<"${CREDENTIALS_KMS_KEY_NAME}")"
+  gcloud kms keys add-iam-policy-binding "${KMS_KEY}" \
+    --keyring="${KMS_KEY_RING}" --location="${KMS_LOCATION}" \
+    --project="${PROJECT_ID}" --member="serviceAccount:${RUNTIME_SA}" \
+    --role="roles/cloudkms.cryptoKeyEncrypterDecrypter" --quiet >/dev/null
+fi
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${RUNTIME_SA}" \
   --role="roles/cloudsql.client" \
@@ -92,7 +101,7 @@ bash "$(dirname "$0")/setup-secrets.sh"
 echo "==> Cloud Build + Cloud Run deploy"
 gcloud builds submit \
   --config=deploy/gcp/cloudbuild.yaml \
-  --substitutions=_REGION="${REGION}",_REPO="${REPO}",_SERVICE="${SERVICE}",_WORKER_SERVICE="${WORKER_SERVICE}",_SQL_INSTANCE="${SQL_INSTANCE}"
+  --substitutions=_REGION="${REGION}",_REPO="${REPO}",_SERVICE="${SERVICE}",_WORKER_SERVICE="${WORKER_SERVICE}",_SQL_INSTANCE="${SQL_INSTANCE}",_CREDENTIALS_KMS_KEY_NAME="${CREDENTIALS_KMS_KEY_NAME:-}"
 
 API_URL="$(gcloud run services describe "${SERVICE}" --region="${REGION}" --format='value(status.url)')"
 echo ""

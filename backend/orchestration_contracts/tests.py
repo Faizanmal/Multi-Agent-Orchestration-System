@@ -60,12 +60,12 @@ class PolicyGatewayTests(SimpleTestCase):
 
 class WorkflowExecutionCompatibilityTests(TestCase):
     def test_run_status_choices_cover_awaiting_approval_contract(self):
-        # Existing WorkflowExecution statuses — document gap for awaiting_approval.
+        # Run inspector status vocabulary is present on the durable legacy run row.
         from workflow_builder.models import WorkflowExecution
 
         statuses = {c[0] for c in WorkflowExecution.STATUS_CHOICES}
         self.assertIn("queued", statuses)
         self.assertIn("running", statuses)
         self.assertIn("failed", statuses)
-        # Additive contract: awaiting_approval not yet on legacy model (Phase 03+).
-        self.assertNotIn("awaiting_approval", statuses)
+        self.assertIn("awaiting_approval", statuses)
+        self.assertIn("stalled", statuses)

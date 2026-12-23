@@ -35,23 +35,25 @@ class WebhookService:
             }
 
             # Make request
-            response = requests.post(
+            from security.egress import safe_post_json
+
+            status_code, _, _, _ = safe_post_json(
                 webhook.url,
-                json=payload,
+                payload,
                 headers=headers,
-                timeout=webhook.timeout_seconds,
+                timeout=min(float(webhook.timeout_seconds), 10),
             )
 
             duration_ms = int((time.time() - start_time) * 1000)
-            success = 200 <= response.status_code < 300
+            success = 200 <= status_code < 300
 
             # Create delivery record
             delivery = WebhookDelivery.objects.create(
                 webhook=webhook,
                 event_type=event_type,
                 payload=payload,
-                status_code=response.status_code,
-                response_body=response.text[:1000],  # Limit response size
+                status_code=status_code,
+                response_body="",
                 success=success,
                 attempt_number=attempt,
                 duration_ms=duration_ms,
@@ -78,12 +80,12 @@ class WebhookService:
 
             return {
                 "success": success,
-                "status_code": response.status_code,
+                "status_code": status_code,
                 "delivery_id": delivery.id,
             }
 
         except Exception as e:  # noqa: BLE001
-            logger.error(f"Webhook delivery failed: {e!s}")
+            logger.warning("Webhook delivery denied or failed (%s).", type(e).__name__)
 
             # Create failed delivery record
             delivery = WebhookDelivery.objects.create(
@@ -91,7 +93,7 @@ class WebhookService:
                 event_type=event_type,
                 payload=payload,
                 success=False,
-                error_message=str(e),
+                error_message="Delivery denied or failed by outbound policy.",
                 attempt_number=attempt,
             )
 
@@ -103,7 +105,11 @@ class WebhookService:
             if webhook.retry_on_failure and attempt < webhook.max_retries:
                 return self.deliver_webhook(webhook, event_type, payload, attempt + 1)
 
-            return {"success": False, "error": str(e), "delivery_id": delivery.id}
+            return {
+                "success": False,
+                "error": "Delivery denied or failed by outbound policy.",
+                "delivery_id": delivery.id,
+            }
 
     def _generate_signature(self, secret_key, payload):
         """Generate HMAC signature for webhook"""
@@ -222,8 +228,10 @@ class NotificationService:
 
             payload = {"text": f"*{title}*\n{message}"}
 
-            response = requests.post(webhook_url, json=payload, timeout=10)
-            return {"success": response.status_code == 200}
+            from security.egress import safe_post_json
+
+            status_code, _, _, _ = safe_post_json(webhook_url, payload, timeout=5)
+            return {"success": status_code == 200}
 
         except Exception as e:  # noqa: BLE001
             logger.error(f"Slack notification failed: {e!s}")
@@ -246,8 +254,10 @@ class NotificationService:
                 ]
             }
 
-            response = requests.post(webhook_url, json=payload, timeout=10)
-            return {"success": 200 <= response.status_code < 300}
+            from security.egress import safe_post_json
+
+            status_code, _, _, _ = safe_post_json(webhook_url, payload, timeout=5)
+            return {"success": 200 <= status_code < 300}
 
         except Exception as e:  # noqa: BLE001
             logger.error(f"Discord notification failed: {e!s}")

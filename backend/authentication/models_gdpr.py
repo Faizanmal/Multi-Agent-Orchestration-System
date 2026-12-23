@@ -19,6 +19,7 @@ class UserConsent(models.Model):
         ("marketing", "Marketing"),
         ("personalization", "Personalization"),
         ("third_party", "Third Party"),
+        ("data_export_pii", "Include direct identifiers in data export"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

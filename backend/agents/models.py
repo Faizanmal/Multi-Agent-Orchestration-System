@@ -2,7 +2,7 @@ import uuid
 
 from django.conf import settings as django_settings
 from django.contrib.auth import get_user_model
-from django.db import models
+from django.db import models, transaction
 
 # Get the custom user model
 User = get_user_model()
@@ -122,6 +122,23 @@ class Message(models.Model):
     class Meta:
         ordering = ["created_at"]  # noqa: RUF012
 
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.file_attachment and self.session.workspace_id:
+            from billing.usage import QuotaExceeded, admit_storage_bytes
+            from django.core.exceptions import ValidationError
+
+            try:
+                with transaction.atomic():
+                    admit_storage_bytes(
+                        self.session.workspace_id,
+                        event_key=f"upload:{self.pk}",
+                        byte_count=int(self.file_attachment.size),
+                    )
+                    return super().save(*args, **kwargs)
+            except QuotaExceeded as exc:
+                raise ValidationError(str(exc)) from exc
+        return super().save(*args, **kwargs)
+
     def __str__(self):
         sender_name = (
             self.sender.username
@@ -215,6 +232,10 @@ class Task(models.Model):
     requirements = models.JSONField(default=dict)
     input_data = models.JSONField(default=dict)
     output_data = models.JSONField(default=dict)
+    # Set by the operator stale-task reconciliation command. A worker may have
+    # completed an external effect before dying, so such tasks must never be
+    # retried through the ordinary task API until their effect ledger is checked.
+    effect_reconciliation_required = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -276,6 +297,22 @@ class TaskExecution(models.Model):
         return f"{self.agent.name} - {self.task_type} ({self.execution_time:.2f}s)"
 
 
+class AgentDispatchState(models.Model):
+    """Singleton turn counter serializing durable workspace round-robin dispatch."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    turn = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class WorkspaceDispatchState(models.Model):
+    workspace = models.OneToOneField(
+        "authentication.Workspace", on_delete=models.CASCADE,
+        related_name="agent_dispatch_state",
+    )
+    last_turn = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class WorkflowTemplate(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=200)
@@ -332,3 +369,17 @@ class AgentSkill(models.Model):
 
     def __str__(self):
         return f"{self.agent.name} - {self.skill_name} ({self.proficiency_level:.2f})"
+
+
+# Django discovers models through this module when loading the app registry.
+# Keep the collaboration models registered so migration autodetection does not
+# interpret their existing tables as deleted and generate destructive drops.
+from .collaboration_models import (  # noqa: E402, F401
+    ActivityLog,
+    ChangeLog,
+    CollaborationSession,
+    Comment,
+    Notification,
+    TeamMember,
+    WorkflowLock,
+)

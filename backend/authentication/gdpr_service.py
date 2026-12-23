@@ -132,7 +132,7 @@ class GDPRComplianceService:
             for c in consents
         ]
 
-    def export_user_data(self, user_id: str) -> dict[str, Any]:
+    def export_user_data(self, user_id: str, *, include_pii: bool = False) -> dict[str, Any]:
         """
         Export all user data (GDPR Right to Data Portability)
 
@@ -150,11 +150,20 @@ class GDPRComplianceService:
             user = User.objects.get(id=user_id)
 
             # Collect all user data
+            if include_pii:
+                from authentication.models import UserConsent
+
+                consent = UserConsent.objects.filter(
+                    user=user, consent_type="data_export_pii", granted=True
+                ).order_by("-created_at").first()
+                if not consent or (consent.expires_at and consent.expires_at <= timezone.now()):
+                    raise PermissionError("Explicit current consent is required to include direct identifiers in this export.")
+
             user_data = {
                 "user": {
                     "id": str(user.id),
                     "username": user.username,
-                    "email": user.email,
+                    "email": user.email if include_pii else "[OMITTED: explicit export consent not recorded]",
                     "created_at": user.date_joined.isoformat(),
                     "role": user.role,
                     "subscription_tier": user.subscription_tier,
@@ -190,8 +199,12 @@ class GDPRComplianceService:
             }
 
             # Create export record
+            from datetime import timedelta
+
+            export_days = max(1, int(getattr(settings, "DATA_EXPORT_RETENTION_DAYS", 7)))
             export = UserDataExport.objects.create(
-                user=user, data=user_data, status="completed"
+                user=user, data=user_data, status="completed",
+                expires_at=timezone.now() + timedelta(days=export_days),
             )
 
             logger.info(f"Data export completed for user {user_id}")
@@ -289,7 +302,7 @@ class GDPRComplianceService:
         """Check and enforce data retention policies"""
         from datetime import timedelta
 
-        retention_days = 365  # 1 year retention
+        retention_days = max(1, int(getattr(settings, "DATA_RETENTION_DAYS", 365)))
         cutoff_date = timezone.now() - timedelta(days=retention_days)
 
         # Find old data
@@ -306,7 +319,14 @@ class GDPRComplianceService:
             old_sessions.delete()
             logger.info(f"Deleted {count} old sessions per retention policy")
 
-        return {"deleted_sessions": count, "cutoff_date": cutoff_date.isoformat()}
+        from authentication.models import UserDataExport
+
+        expired_exports = UserDataExport.objects.filter(expires_at__lte=timezone.now())
+        expired_export_count = expired_exports.count()
+        if expired_export_count:
+            expired_exports.delete()
+
+        return {"deleted_sessions": count, "deleted_exports": expired_export_count, "cutoff_date": cutoff_date.isoformat()}
 
     def encrypt_sensitive_field(self, data: str) -> str:
         """Encrypt sensitive field"""

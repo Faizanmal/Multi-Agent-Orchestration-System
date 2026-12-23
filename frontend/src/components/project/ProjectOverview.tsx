@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import AdvancedTaskManager from '@/components/tasks/AdvancedTaskManager';
 import AnalyticsDashboard from '@/components/analytics/AnalyticsDashboard';
-import WorkflowBuilder from '@/components/workflows/WorkflowBuilder';
+import WorkflowBuilder from '@/components/workflows/WorkflowDraftStudio';
 
 const nextActions = [
   {

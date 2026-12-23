@@ -6,6 +6,16 @@ app_name = "api_integrations"
 
 urlpatterns = [
     path(
+        "connections/",
+        views.IntegrationConnectionListCreateView.as_view(),
+        name="connection_list_create",
+    ),
+    path(
+        "connections/<uuid:pk>/",
+        views.IntegrationConnectionDetailView.as_view(),
+        name="connection_detail",
+    ),
+    path(
         "integrations/",
         views.APIIntegrationListCreateView.as_view(),
         name="integrations",

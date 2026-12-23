@@ -1,8 +1,8 @@
 """Generic outbound webhook integration provider."""
 
+import json
 from typing import Any
-
-import requests
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from ..models import APIIntegration
 from .base import IntegrationProvider
@@ -38,10 +38,35 @@ class WebhookProvider(IntegrationProvider):
 
     @classmethod
     def _url(cls, integration: APIIntegration, path: str = "") -> str:
-        base = (integration.endpoint or cls.default_endpoint).rstrip("/")
-        if path:
-            return f"{base}/{path.lstrip('/')}"
-        return base
+        parsed = urlsplit(integration.endpoint or cls.default_endpoint)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "Webhook endpoint must be credential-free HTTPS without query parameters."
+            )
+        normalized = path.strip("/")
+        if any(
+            part in {".", ".."} for part in normalized.replace("\\", "/").split("/")
+        ):
+            raise ValueError("Webhook path is invalid.")
+        if any(ord(char) < 32 for char in normalized):
+            raise ValueError("Webhook path is invalid.")
+        quoted = quote(normalized, safe="/")
+        return urlunsplit(
+            (
+                "https",
+                parsed.netloc,
+                parsed.path.rstrip("/") + ("/" + quoted if quoted else ""),
+                "",
+                "",
+            )
+        )
 
     @classmethod
     def _headers(cls, integration: APIIntegration) -> dict[str, str]:
@@ -59,19 +84,26 @@ class WebhookProvider(IntegrationProvider):
         try:
             url = cls._url(integration)
             # Prefer HEAD/GET; many webhooks only accept POST — treat 405 as reachable
-            resp = requests.get(url, headers=cls._headers(integration), timeout=15)
-            if resp.status_code in (200, 201, 202, 204, 401, 403, 405):
+            from security.egress import safe_fetch
+
+            status_code, _, _, _ = safe_fetch(
+                url, headers=cls._headers(integration), timeout=5, max_bytes=64_000
+            )
+            if status_code in (200, 201, 202, 204, 401, 403, 405):
                 return {
                     "status": "success",
-                    "message": f"Endpoint reachable ({resp.status_code})",
-                    "data": {"status_code": resp.status_code},
+                    "message": f"Endpoint reachable ({status_code})",
+                    "data": {"status_code": status_code},
                 }
             return {
                 "status": "error",
-                "message": f"HTTP {resp.status_code}: {resp.text[:200]}",
+                "message": "Endpoint returned an unsuccessful response.",
             }
-        except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": str(e)}
+        except Exception:  # noqa: BLE001
+            return {
+                "status": "error",
+                "message": "Endpoint denied or unavailable by egress policy.",
+            }
 
     @classmethod
     def execute_tool(
@@ -81,16 +113,21 @@ class WebhookProvider(IntegrationProvider):
             path = params.get("path", "")
             url = cls._url(integration, path)
             headers = cls._headers(integration)
+            from security.egress import safe_fetch
 
             if tool_name == "webhook.get":
-                resp = requests.get(url, headers=headers, timeout=30)
+                status_code, _, response_body, _ = safe_fetch(
+                    url, headers=headers, timeout=5, max_bytes=256_000
+                )
                 try:
-                    body = resp.json()
+                    body = json.loads(response_body)
                 except Exception:  # noqa: BLE001
-                    body = {"raw": resp.text[:2000]}
+                    body = {
+                        "raw": response_body.decode("utf-8", errors="replace")[:2000]
+                    }
                 return {
-                    "status": "success" if resp.ok else "error",
-                    "status_code": resp.status_code,
+                    "status": "success" if 200 <= status_code < 300 else "error",
+                    "status_code": status_code,
                     "body": body,
                 }
 
@@ -98,17 +135,30 @@ class WebhookProvider(IntegrationProvider):
                 payload = params.get("payload")
                 if payload is None:
                     payload = {k: v for k, v in params.items() if k != "path"}
-                resp = requests.post(url, headers=headers, json=payload, timeout=30)
+                encoded = json.dumps(payload).encode("utf-8")
+                status_code, _, response_body, _ = safe_fetch(
+                    url,
+                    headers=headers,
+                    body=encoded,
+                    method="POST",
+                    timeout=5,
+                    max_bytes=256_000,
+                )
                 try:
-                    body = resp.json()
+                    body = json.loads(response_body)
                 except Exception:  # noqa: BLE001
-                    body = {"raw": resp.text[:2000]}
+                    body = {
+                        "raw": response_body.decode("utf-8", errors="replace")[:2000]
+                    }
                 return {
-                    "status": "success" if resp.ok else "error",
-                    "status_code": resp.status_code,
+                    "status": "success" if 200 <= status_code < 300 else "error",
+                    "status_code": status_code,
                     "body": body,
                 }
 
             return {"status": "error", "message": f"Unknown Webhook tool: {tool_name}"}
-        except Exception as e:  # noqa: BLE001
-            return {"status": "error", "message": str(e)}
+        except Exception:  # noqa: BLE001
+            return {
+                "status": "error",
+                "message": "Webhook denied or failed by egress policy.",
+            }

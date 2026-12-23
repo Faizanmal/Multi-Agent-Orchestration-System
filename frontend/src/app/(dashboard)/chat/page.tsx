@@ -46,7 +46,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from '@/components/chat/SafeMarkdown';
 import remarkGfm from 'remark-gfm';
 import { CodeHighlighter } from '@/components/chat/CodeHighlighter';
 import { cn } from '@/lib/utils';
@@ -666,7 +666,7 @@ function ChatPageContent() {
                         )}>
                           {message.role === 'assistant' ? (
                             <div className="prose prose-sm dark:prose-invert max-w-none">
-                              <ReactMarkdown 
+                              <SafeMarkdown
                                 remarkPlugins={[remarkGfm]}
                                 components={{
                                   code: ({ className, children, ...rest }) => {
@@ -697,7 +697,7 @@ function ChatPageContent() {
                                 }}
                               >
                                 {message.content}
-                              </ReactMarkdown>
+                              </SafeMarkdown>
                             </div>
                           ) : (
                             <p className="text-sm whitespace-pre-wrap leading-relaxed">{message.content}</p>

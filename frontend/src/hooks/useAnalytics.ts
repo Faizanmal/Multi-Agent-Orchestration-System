@@ -1,5 +1,6 @@
 // Analytics Dashboard Hook
 import { useState, useCallback } from 'react';
+import { getAccessToken } from '@/lib/access-token';
 
 export interface DashboardData {
   agents: {
@@ -47,7 +48,7 @@ export function useAnalytics() {
     try {
       const response = await fetch('/api/reporting/dashboard/', {
         headers: {
-          'Authorization': `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('token')}`,
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
         },
       });
 
@@ -65,7 +66,7 @@ export function useAnalytics() {
     try {
       const response = await fetch('/api/reporting/system_health/', {
         headers: {
-          'Authorization': `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('token')}`,
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
         },
       });
 
@@ -85,7 +86,7 @@ export function useAnalytics() {
         `/api/reporting/usage_trends/?days=${days}`,
         {
           headers: {
-            'Authorization': `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('token')}`,
+            ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
           },
         }
       );
@@ -104,7 +105,7 @@ export function useAnalytics() {
         `/api/reporting/model_usage/?days=${days}`,
         {
           headers: {
-            'Authorization': `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('token')}`,
+            ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
           },
         }
       );
@@ -121,7 +122,7 @@ export function useAnalytics() {
     try {
       const response = await fetch('/api/reporting/performance/', {
         headers: {
-          'Authorization': `Bearer ${localStorage.getItem('access_token') || localStorage.getItem('token')}`,
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
         },
       });
 

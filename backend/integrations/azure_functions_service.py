@@ -119,12 +119,19 @@ class AzureFunctionsService:
                 f"Invoking Azure Function: {function_name} for agent {agent_id}"
             )
 
-            response = requests.post(
-                url, json=payload, headers=headers, timeout=function_config["timeout"]
-            )
+            from security.egress import safe_post_json
 
-            response.raise_for_status()
-            result = response.json()
+            status_code, _, response_body, _ = safe_post_json(
+                url,
+                payload,
+                headers=headers,
+                timeout=min(float(function_config["timeout"]), 10),
+            )
+            if status_code >= 400:
+                raise ValueError("Azure Function returned an unsuccessful response")
+            import json
+
+            result = json.loads(response_body) if response_body else {}
 
             logger.info(f"Function {function_name} executed successfully")
 
@@ -132,18 +139,24 @@ class AzureFunctionsService:
                 "success": True,
                 "function": function_name,
                 "result": result,
-                "execution_time": response.elapsed.total_seconds(),
+                "execution_time": 0,
             }
 
         except requests.Timeout:
             logger.error(f"Function {function_name} timed out")
             return {"success": False, "error": "Function execution timed out"}
         except requests.RequestException as e:
-            logger.error(f"Function {function_name} request failed: {e}")
-            return {"success": False, "error": str(e)}
+            logger.error("Function request failed (%s).", type(e).__name__)
+            return {
+                "success": False,
+                "error": "Function denied or unavailable by egress policy.",
+            }
         except Exception as e:  # noqa: BLE001
-            logger.error(f"Function {function_name} execution error: {e}")
-            return {"success": False, "error": str(e)}
+            logger.error("Function execution failed (%s).", type(e).__name__)
+            return {
+                "success": False,
+                "error": "Function denied or unavailable by egress policy.",
+            }
 
     def execute_workflow(
         self,
@@ -226,14 +239,22 @@ class AzureFunctionsService:
 
             headers = {"x-functions-key": self.function_app_key}
 
-            response = requests.get(url, headers=headers, timeout=10)
-            response.raise_for_status()
+            from security.egress import safe_fetch
 
-            return response.json()
+            status_code, _, body, _ = safe_fetch(
+                url, headers=headers, timeout=5, max_bytes=256_000
+            )
+            if status_code >= 400:
+                return {
+                    "error": "Function status endpoint returned an unsuccessful response."
+                }
+            import json
+
+            return json.loads(body) if body else {}
 
         except Exception as e:  # noqa: BLE001
-            logger.error(f"Failed to get function status: {e}")
-            return {"error": str(e)}
+            logger.warning("Function status denied or failed (%s).", type(e).__name__)
+            return {"error": "Function status denied or unavailable by egress policy."}
 
     def list_functions(self) -> list[dict[str, Any]]:
         """List all available functions"""

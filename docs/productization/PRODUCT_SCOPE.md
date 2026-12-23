@@ -1,9 +1,9 @@
 # Product Scope — Launch Wedge
 
-**North-star:** “Run AI workflows you can inspect, recover, and safely update.”  
+**Product direction:** “Run AI workflows you can inspect, recover, and safely update.” This is the target outcome. It is not a claim that deployed recovery or safe rollout has been proven.
 **Primary buyers:** AI automation agencies and small engineering teams operating workflows on behalf of clients.
 
-## Launch wedge (not generic chat)
+## Intended launch wedge (not generic chat)
 
 | In wedge (MVP) | Out of wedge (post-launch / keep beta) |
 | --- | --- |
@@ -14,7 +14,7 @@
 | Workspace-scoped authz fail-closed | DEBUG AllowAny convenience surfaces |
 | Usage ledger with source vs claimed cost | Fabricated savings / reliability % |
 
-Chat, coordination, intelligence, plugins, pipelines remain available where they already exist but are **not** the launch promise.
+Chat, coordination, intelligence, plugins, and pipelines remain available where they already exist but are **not** the launch promise. The current decision is **NO-GO for public launch**. Keep customer data and production connectors out until the P0 evidence in `LAUNCH_DECISION.md` is complete.
 
 ## Buyer jobs
 
@@ -23,7 +23,7 @@ Chat, coordination, intelligence, plugins, pipelines remain available where they
 3. **Inspect failure** — see which step failed, why, artifacts, and recovery actions.
 4. **Approve action** — grant a narrow, expiring approval for a proposed effect.
 5. **Compare revisions** — diff workflow versions and/or run effect manifests.
-6. **Recover** — resume, retry from step, or replay dry-run after crash.
+6. **Recover** — inspect failure and use a verified, safe recovery path. Worker-loss recovery still requires staging proof, and uncertain effects must remain quarantined until reconciled.
 7. **Publish safely** — promote a version only after gated checks (no silent live tools).
 
 ## Personas & user stories

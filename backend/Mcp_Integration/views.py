@@ -1,26 +1,24 @@
 # Model Context Protocol (MCP) Integration Views
 
-from django.conf import settings
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import MCPSession, MCPTool, MCPToolExecution
+from .security import sanitize_payload
 from .serializers import MCPToolSerializer
 from .services import MCPService, MCPToolRegistry
 
 
-class MCPToolViewSet(viewsets.ModelViewSet):
+class MCPToolViewSet(viewsets.ReadOnlyModelViewSet):
     """MCP Tool management and execution."""
 
     serializer_class = MCPToolSerializer
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     def get_queryset(self):
-        if settings.DEBUG:
-            return MCPTool.objects.all()
-        return MCPTool.objects.filter(is_public=True)
+        return MCPTool.objects.filter(is_public=True, is_active=True)
 
     @action(detail=False, methods=["get"])
     def available_tools(self, request):
@@ -31,9 +29,10 @@ class MCPToolViewSet(viewsets.ModelViewSet):
 
             return Response({"tools": available_tools, "count": len(available_tools)})
 
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return Response(
-                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": "MCP request failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
     @action(detail=True, methods=["post"])
@@ -42,6 +41,14 @@ class MCPToolViewSet(viewsets.ModelViewSet):
         tool = self.get_object()
         parameters = request.data.get("parameters", {})
         session_id = request.data.get("session_id")
+        session = MCPSession.objects.filter(
+            pk=session_id, created_by=request.user, is_active=True
+        ).first()
+        if not session or tool.name not in session.enabled_tools:
+            return Response(
+                {"error": "Active session and enabled tool are required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         try:
             mcp_service = MCPService()
@@ -55,8 +62,8 @@ class MCPToolViewSet(viewsets.ModelViewSet):
             execution = MCPToolExecution.objects.create(
                 tool=tool,
                 session_id=session_id,
-                parameters=parameters,
-                result=execution_result,
+                parameters=sanitize_payload(parameters),
+                result=sanitize_payload(execution_result),
                 success=execution_result.get("success", False),
                 execution_time=execution_result.get("execution_time", 0),
             )
@@ -64,14 +71,15 @@ class MCPToolViewSet(viewsets.ModelViewSet):
             return Response(
                 {
                     "execution_id": str(execution.id),
-                    "result": execution_result,
+                    "result": sanitize_payload(execution_result),
                     "success": execution.success,
                 }
             )
 
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return Response(
-                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": "MCP request failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
     @action(detail=False, methods=["post"])
@@ -89,6 +97,17 @@ class MCPToolViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        session = MCPSession.objects.filter(
+            pk=session_id, created_by=request.user, is_active=True
+        ).first()
+        if not session or any(
+            item.get("tool_name") not in session.enabled_tools for item in tools_config
+        ):
+            return Response(
+                {"error": "Active session and enabled tools are required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         try:
             mcp_service = MCPService()
 
@@ -99,22 +118,23 @@ class MCPToolViewSet(viewsets.ModelViewSet):
 
             return Response(
                 {
-                    "results": results,
+                    "results": sanitize_payload(results),
                     "execution_mode": execution_mode,
                     "total_tools": len(tools_config),
                 }
             )
 
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return Response(
-                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": "MCP request failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
 
 class MCPSessionViewSet(viewsets.ViewSet):
     """MCP Session management for context persistence."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     @action(detail=False, methods=["post"])
     def create_session(self, request):
@@ -140,16 +160,17 @@ class MCPSessionViewSet(viewsets.ViewSet):
                 }
             )
 
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return Response(
-                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": "MCP request failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
     @action(detail=True, methods=["get"])
     def get_session_context(self, request, pk=None):
         """Get session context and execution history."""
         try:
-            session = MCPSession.objects.get(id=pk)
+            session = MCPSession.objects.get(id=pk, created_by=request.user)
 
             # Get recent executions
             executions = MCPToolExecution.objects.filter(
@@ -182,16 +203,17 @@ class MCPSessionViewSet(viewsets.ViewSet):
             return Response(
                 {"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND
             )
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return Response(
-                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": "MCP request failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
 
 class MCPAgentIntegrationViewSet(viewsets.ViewSet):
     """Integration between MCP tools and agents."""
 
-    permission_classes = [AllowAny] if settings.DEBUG else [IsAuthenticated]
+    permission_classes = [IsAuthenticated]  # noqa: RUF012
 
     @action(detail=False, methods=["post"])
     def agent_tool_selection(self, request):
@@ -223,9 +245,10 @@ class MCPAgentIntegrationViewSet(viewsets.ViewSet):
                 }
             )
 
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return Response(
-                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": "MCP request failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
     @action(detail=False, methods=["post"])
@@ -235,6 +258,15 @@ class MCPAgentIntegrationViewSet(viewsets.ViewSet):
         tool_name = request.data.get("tool_name")
         parameters = request.data.get("parameters", {})
         use_agent_memory = request.data.get("use_agent_memory", True)
+        session_id = request.data.get("session_id")
+        session = MCPSession.objects.filter(
+            pk=session_id, created_by=request.user, is_active=True
+        ).first()
+        if not session or tool_name not in session.enabled_tools:
+            return Response(
+                {"error": "Active session and enabled tool are required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         try:
             mcp_service = MCPService()
@@ -256,13 +288,14 @@ class MCPAgentIntegrationViewSet(viewsets.ViewSet):
 
             return Response(
                 {
-                    "result": result,
+                    "result": sanitize_payload(result),
                     "agent_id": agent_id,
                     "context_used": bool(agent_context),
                 }
             )
 
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return Response(
-                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {"error": "MCP request failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )

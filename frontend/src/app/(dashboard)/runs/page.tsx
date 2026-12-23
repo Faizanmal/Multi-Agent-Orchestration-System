@@ -40,6 +40,7 @@ const DEFAULT_FILTERS: RunsFilterParams = {
   created_after: "",
   created_before: "",
   approval_required: false,
+  risk: "",
   page: 1,
   page_size: 20,
 };
@@ -97,6 +98,13 @@ export default function RunsPage() {
     };
   }, [filters]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void applyResult(filters);
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [applyResult, filters]);
+
   const applyDraft = () => {
     setFilters({ ...draft, page: 1, page_size: draft.page_size || 20 });
   };
@@ -128,6 +136,12 @@ export default function RunsPage() {
             value={draft.status || ""}
             onChange={(e) => setDraft((d) => ({ ...d, status: e.target.value }))}
           />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="run-risk">Risk</Label>
+          <select id="run-risk" className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={draft.risk || ""} onChange={(e) => setDraft((d) => ({ ...d, risk: e.target.value }))}>
+            <option value="">All risks</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+          </select>
         </div>
         <div className="space-y-1">
           <Label htmlFor="run-workflow">Workflow ID</Label>
@@ -247,7 +261,7 @@ export default function RunsPage() {
                 header: "Workflow",
                 cell: (row) => (
                   <Link
-                    href={`/runs?workflow=${row.workflowId || ""}`}
+                    href={`/runs/${row.id}`}
                     className="hover:underline"
                   >
                     {row.workflowName}
@@ -259,6 +273,7 @@ export default function RunsPage() {
                 header: "Status",
                 cell: (row) => <StatusPill state={mapStatus(row.status)} />,
               },
+              { id: "risk", header: "Risk", cell: (row) => row.risk },
               {
                 id: "started",
                 header: "Started",

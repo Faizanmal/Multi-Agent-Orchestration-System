@@ -1,22 +1,8 @@
 import './globals.css';
 import type { Metadata } from 'next';
-import { Source_Code_Pro, Source_Sans_3 } from 'next/font/google';
 import { QueryProvider } from '@/providers/QueryProvider';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { WorkspaceProvider } from '@/contexts/WorkspaceContext';
-import Script from 'next/script';
-
-const sourceSans = Source_Sans_3({
-  subsets: ['latin'],
-  variable: '--font-sans',
-  display: 'swap',
-});
-
-const sourceCode = Source_Code_Pro({
-  subsets: ['latin'],
-  variable: '--font-mono',
-  display: 'swap',
-});
 
 export const metadata: Metadata = {
   title: {
@@ -47,10 +33,8 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const plausibleDomain = process.env.NEXT_PUBLIC_PLAUSIBLE_DOMAIN;
-
   return (
-    <html lang="en" className={`${sourceSans.variable} ${sourceCode.variable}`}>
+    <html lang="en">
       <body className="font-sans antialiased">
         <QueryProvider>
           <AuthProvider>
@@ -59,14 +43,6 @@ export default function RootLayout({
             </WorkspaceProvider>
           </AuthProvider>
         </QueryProvider>
-        {plausibleDomain && (
-          <Script 
-            defer 
-            data-domain={plausibleDomain} 
-            src="https://plausible.io/js/script.js" 
-            strategy="afterInteractive"
-          />
-        )}
       </body>
     </html>
   );

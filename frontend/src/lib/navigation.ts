@@ -16,6 +16,7 @@ export type NavItemConfig = {
 
 /** Three primary tasks. */
 export const PRIMARY_NAV: NavItemConfig[] = [
+  { title: "Document intake", href: "/documents", description: "Review extracted invoice fields and mock exports" },
   {
     title: "Workflows",
     href: "/workflows",
@@ -81,9 +82,17 @@ export const SETTINGS_TOOLS_NAV: NavItemConfig[] = [
   { title: "Automations", href: "/settings/automations" },
   { title: "Chat", href: "/settings/chat" },
   { title: "Analytics", href: "/settings/analytics" },
+  { title: "Analytics privacy", href: "/settings/analytics-privacy" },
   { title: "Reports", href: "/settings/reports" },
   { title: "Notifications", href: "/settings/notifications" },
   { title: "Team", href: "/settings/team", requireRole: "admin" },
+  { title: "Audit trail", href: "/settings/audit", requireRole: "admin" },
+  { title: "Operations health", href: "/settings/operations", requireRole: "admin" },
+  {
+    title: "Product analytics",
+    href: "/settings/product-analytics",
+    requireRole: "admin",
+  },
   { title: "Billing", href: "/settings/billing" },
   { title: "Design system", href: "/settings/design-system" },
 ];

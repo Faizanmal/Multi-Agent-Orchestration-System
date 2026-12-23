@@ -98,39 +98,16 @@ class PluginService:
         )
 
         try:
-            # Load plugin code
-            plugin_code = installation.plugin.plugin_code
-
-            # Create a safe namespace
-            namespace = {
-                "__builtins__": __builtins__,
-                "input_data": input_data,
-                "context": execution_context or {},
-                "config": installation.configuration,
-            }
-
-            # Execute plugin code
-            start_time = timezone.now()
-            exec(plugin_code, namespace)  # noqa: S102
+            # Python plugin code currently runs in the application process. Do
+            # not emulate a sandbox with restricted builtins; fail closed until
+            # a disposable isolated runtime is deployed and attested.
             end_time = timezone.now()
-
-            # Get result (plugin should set 'result' variable)
-            result = namespace.get("result")
-
-            # Calculate execution time
-            execution_time = int((end_time - start_time).total_seconds() * 1000)
-
-            # Update log
-            log.status = "success"
-            log.output_data = {"result": result}
+            log.status = "error"
+            log.error_message = "Isolated plugin runtime is unavailable."
             log.completed_at = end_time
-            log.execution_time_ms = execution_time
-            log.save()
-
-            # Update installation stats
-            installation.record_usage(execution_time, success=True)
-
-            return True, result, ""
+            log.save(update_fields=["status", "error_message", "completed_at"])
+            installation.record_usage(success=False)
+            return False, None, "Plugin execution requires an isolated runtime."
 
         except Exception as e:  # noqa: BLE001
             error_message = str(e)

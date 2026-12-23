@@ -454,9 +454,9 @@ class MultiModalProcessor:
 
             # Audio analysis (duration, frequency analysis, etc.)
             if options.get("analyze_audio", True):
-                result["analysis"]["audio_properties"] = (
-                    await self._analyze_audio_properties(temp_path)
-                )
+                result["analysis"][
+                    "audio_properties"
+                ] = await self._analyze_audio_properties(temp_path)
 
             # Clean up temporary file
             try:
@@ -585,6 +585,13 @@ class MultiModalProcessor:
             else:
                 result["format"] = "unknown"
 
+            from security.documents import MAX_DOCUMENT_PAGES, validate_and_scan
+            from security.injection import classify_untrusted_input
+            from security.trust import artifact_sha256
+
+            document_data = validate_and_scan(document_data, result["format"])
+            source_sha256 = artifact_sha256(document_data)
+
             # Extract text based on format
             extracted_text = ""
 
@@ -592,6 +599,8 @@ class MultiModalProcessor:
                 extracted_text, result["page_count"] = await self._extract_pdf_text(
                     document_data
                 )
+                if result["page_count"] > MAX_DOCUMENT_PAGES:
+                    raise ValueError("Document exceeds the page limit.")
                 if not extracted_text.strip():
                     result["warning"] = (
                         "No selectable text was found. Scanned PDFs require OCR before text analysis."
@@ -613,7 +622,23 @@ class MultiModalProcessor:
                 elif isinstance(document_data, bytes):
                     extracted_text = document_data.decode("utf-8")
 
+            extracted_text = extracted_text[:2_000_000]
             result["content"]["text"] = extracted_text
+            result["provenance"] = {
+                "trust": "untrusted_document",
+                "artifact_sha256": source_sha256,
+                "extracted_ranges": (
+                    [{"start": 0, "end": len(extracted_text)}]
+                    if extracted_text
+                    else []
+                ),
+            }
+            reasons = classify_untrusted_input(extracted_text)
+            result["safety"] = {
+                "suspicious": bool(reasons),
+                "reasons": list(reasons),
+                "action_policy": "server_gateway_only",
+            }
 
             # Analyze extracted text
             if extracted_text and options.get("analyze_text", True):
@@ -622,13 +647,15 @@ class MultiModalProcessor:
 
             # Document structure analysis
             if options.get("analyze_structure", True):
-                result["analysis"]["structure"] = (
-                    await self._analyze_document_structure(extracted_text)
-                )
+                result["analysis"][
+                    "structure"
+                ] = await self._analyze_document_structure(extracted_text)
 
         except Exception as e:  # noqa: BLE001
-            logger.error(f"Error processing document: {e}")
-            result["error"] = str(e)
+            logger.warning(
+                "Document rejected or processing failed (%s).", type(e).__name__
+            )
+            result["error"] = "Document rejected or processing failed."
 
         return result
 
@@ -851,18 +878,9 @@ class MultiModalProcessor:
 
     @staticmethod
     def _read_document_bytes(document_data: UploadedFile | str | bytes) -> bytes:
-        if isinstance(document_data, UploadedFile):
-            original_position = document_data.tell()
-            try:
-                document_data.seek(0)
-                return document_data.read()
-            finally:
-                document_data.seek(original_position)
-        if isinstance(document_data, str):
-            return Path(document_data).read_bytes()
-        if isinstance(document_data, bytes):
-            return document_data
-        raise TypeError("Document input must be an uploaded file, file path, or bytes.")
+        from security.documents import read_bounded
+
+        return read_bounded(document_data)
 
     async def _extract_pdf_text(
         self, pdf_data: UploadedFile | str | bytes
@@ -883,6 +901,18 @@ class MultiModalProcessor:
         from docx import Document
 
         document = Document(io.BytesIO(self._read_document_bytes(doc_data)))
+        paragraph_count = len(document.paragraphs)
+        table_row_count = sum(len(table.rows) for table in document.tables)
+        explicit_page_breaks = sum(
+            len(
+                paragraph._p.xpath(
+                    ".//w:br[@w:type='page'] | .//w:lastRenderedPageBreak"
+                )
+            )
+            for paragraph in document.paragraphs
+        )
+        if paragraph_count + table_row_count > 20_000 or explicit_page_breaks > 200:
+            raise ValueError("Document exceeds the page or structure limit.")
         parts = [paragraph.text for paragraph in document.paragraphs if paragraph.text]
         for table in document.tables:
             for row in table.rows:

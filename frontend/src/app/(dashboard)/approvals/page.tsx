@@ -1,121 +1,26 @@
 "use client";
-
 import { useCallback, useEffect, useState } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
-import {
-  ApprovalDrawer,
-  EmptyState,
-  ErrorPanel,
-  InlineRetry,
-  PageHeader,
-  StatusPill,
-} from "@/components/primitives";
-import {
-  loadApprovals,
-  type ApprovalListItem,
-} from "@/lib/approvals-adapter";
+import { ApprovalDrawer, EmptyState, ErrorPanel, InlineRetry, PageHeader, StatusPill } from "@/components/primitives";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import apiClient from "@/lib/api";
+import { getApproval, loadApprovals, type ApprovalFilters, type ApprovalListItem } from "@/lib/approvals-adapter";
 
-export default function ApprovalsPage() {
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [items, setItems] = useState<ApprovalListItem[]>([]);
-  const [reason, setReason] = useState<string | undefined>();
-  const [active, setActive] = useState<ApprovalListItem | null>(null);
-
-  const refresh = useCallback(() => {
-    setLoading(true);
-    void (async () => {
-      const result = await loadApprovals();
-      if (!result.ok) {
-        setError(result.error);
-        setItems([]);
-      } else {
-        setError(null);
-        setItems(result.approvals);
-        setReason(result.unavailableReason);
-      }
-      setLoading(false);
-    })();
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const result = await loadApprovals();
-      if (cancelled) return;
-      if (!result.ok) {
-        setError(result.error);
-        setItems([]);
-      } else {
-        setItems(result.approvals);
-        setReason(result.unavailableReason);
-      }
-      setLoading(false);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  return (
-    <AppLayout>
-      <PageHeader
-        title="Approvals"
-        description="Consequential effects pause here until granted or denied."
-        crumbs={[
-          { label: "Home", href: "/dashboard" },
-          { label: "Approvals" },
-        ]}
-        actions={<InlineRetry onRetry={() => void refresh()} disabled={loading} />}
-      />
-      {error ? (
-        <ErrorPanel message={error} onRetry={() => void refresh()} />
-      ) : items.length === 0 ? (
-        <EmptyState
-          title="No pending approvals."
-          description={
-            reason ??
-            "When the policy gateway proposes an effect, it will show as Proposed until you decide."
-          }
-        />
-      ) : (
-        <ul className="space-y-2">
-          {items.map((item) => (
-            <li key={item.id}>
-              <button
-                type="button"
-                className="flex w-full items-center justify-between rounded-lg border border-border px-4 py-3 text-left hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => setActive(item)}
-              >
-                <span className="text-sm font-medium">
-                  {item.integration} · {item.method}
-                </span>
-                <StatusPill
-                  state={
-                    item.status === "pending"
-                      ? "proposed"
-                      : item.status === "granted"
-                        ? "approved"
-                        : item.status === "denied"
-                          ? "denied"
-                          : "pending"
-                  }
-                />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <ApprovalDrawer
-        open={Boolean(active)}
-        onOpenChange={(open) => {
-          if (!open) setActive(null);
-        }}
-        integration={active?.integration ?? ""}
-        method={active?.method ?? ""}
-        payloadDigest={active?.payloadDigest ?? ""}
-        state="proposed"
-      />
-    </AppLayout>
-  );
+export default function ApprovalsPage(){
+ const [filters,setFilters]=useState<ApprovalFilters>({status:"pending"}),[items,setItems]=useState<ApprovalListItem[]>([]),[active,setActive]=useState<ApprovalListItem|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[comment,setComment]=useState(""),[assignee,setAssignee]=useState(""),[confirmRisk,setConfirmRisk]=useState(false),[selected,setSelected]=useState<string[]>([]);
+ const refresh=useCallback(async()=>{const r=await loadApprovals(filters);if(!r.ok){setError(r.error);setItems([])}else{setError("");setItems(r.approvals)}},[filters]);
+ useEffect(()=>{const initial=window.setTimeout(()=>void refresh(),0);const timer=window.setInterval(()=>void refresh(),10000);return()=>{window.clearTimeout(initial);window.clearInterval(timer)}},[refresh]);
+ useEffect(()=>{const id=new URLSearchParams(window.location.search).get("approval");if(id)void getApproval(id).then(x=>{setActive(x);setComment(x.comment||"")}).catch(()=>setError("Approval not found or you are not an eligible reviewer."))},[]);
+ const open=async(item:ApprovalListItem)=>{try{const detail=await getApproval(item.id);setActive(detail);setComment(detail.comment||"");setConfirmRisk(false)}catch{setError("Approval no longer available to this reviewer.")}};
+ const decide=async(decision:"approve"|"deny")=>{if(!active)return;setBusy(true);try{await apiClient.decideApproval(active.id,{decision,expected_revision:active.revision,expected_digest:active.approval_digest,comment,confirm_high_risk:confirmRisk});setActive(null);await refresh()}catch(e:unknown){setError((e as {response?:{data?:{error?:string}}})?.response?.data?.error||"Decision failed; refresh and review the latest intent.")}finally{setBusy(false)}};
+ const assign=async()=>{if(!active)return;setBusy(true);try{const r=await apiClient.assignApproval(active.id,{assignee_id:assignee,expected_revision:active.revision});setActive(r.data as ApprovalListItem);await refresh()}catch(e:unknown){setError((e as {response?:{data?:{error?:string}}})?.response?.data?.error||"Assignment failed")}finally{setBusy(false)}};
+ const revoke=async()=>{if(!active)return;setBusy(true);try{await apiClient.revokeApproval(active.id,{expected_revision:active.revision,expected_digest:active.approval_digest,comment});setActive(null);await refresh()}catch(e:unknown){setError((e as {response?:{data?:{error?:string}}})?.response?.data?.error||"Revoke failed")}finally{setBusy(false)}};
+ const executeApproved=async()=>{if(!active||!window.confirm("Execute the exact approved action now? This may change an external system."))return;setBusy(true);try{await apiClient.executeApprovedEffect(active.id);const latest=await getApproval(active.id);setActive(latest);await refresh()}catch(e:unknown){setError((e as {response?:{data?:{error?:string}}})?.response?.data?.error||"Execution failed or requires reconciliation.")}finally{setBusy(false)}};
+ const saveComment=async()=>{if(!active)return;setBusy(true);try{const r=await apiClient.commentApproval(active.id,{expected_revision:active.revision,comment});setActive(r.data as ApprovalListItem);await refresh()}catch{setError("Comment could not be saved; refresh the intent.")}finally{setBusy(false)}};
+ const bulk=async()=>{const rows=items.filter(x=>selected.includes(x.id));if(rows.length<2||rows.some(x=>x.risk!=="low")||new Set(rows.map(x=>`${x.connector}:${x.method}`)).size!==1)return;setBusy(true);try{await apiClient.bulkApprove({approval_ids:rows.map(x=>x.id),expected_revisions:Object.fromEntries(rows.map(x=>[x.id,x.revision])),expected_digests:Object.fromEntries(rows.map(x=>[x.id,x.approval_digest]))});setSelected([]);await refresh()}catch(e:unknown){setError((e as {response?:{data?:{error?:string}}})?.response?.data?.error||"Bulk approval rejected; inspect each request separately.")}finally{setBusy(false)}};
+ const high=!!active&&(active.risk==="high"||active.risk==="critical"||["DELETE","PURGE","DESTROY"].includes(active.method.toUpperCase()));
+ return <AppLayout><PageHeader title="Approvals inbox" description="Review exact, single-intent actions before execution." crumbs={[{label:"Home",href:"/dashboard"},{label:"Approvals"}]} actions={<InlineRetry onRetry={()=>void refresh()} disabled={busy}/>}/>{error&&<ErrorPanel message={error} onRetry={()=>void refresh()}/>}<section aria-label="Approval filters" className="mb-4 grid gap-3 rounded-lg border p-4 sm:grid-cols-2 lg:grid-cols-4">{([["workflow","Workflow ID"],["risk","Risk"],["workspace","Workspace ID"],["requester","Requester ID"],["deadline_before","Deadline before"],["deadline_after","Deadline after"],["connector","Target connector"]] as const).map(([key,label])=><div key={key}><Label htmlFor={`approval-${key}`}>{label}</Label><Input id={`approval-${key}`} type={key.startsWith("deadline_")?"datetime-local":"text"} value={filters[key]||""} onChange={e=>setFilters(v=>({...v,[key]:e.target.value,status:v.status||"pending"}))}/></div>)}<div><Label htmlFor="approval-status">Status</Label><select id="approval-status" className="h-10 w-full rounded border px-2" value={filters.status||""} onChange={e=>setFilters(v=>({...v,status:e.target.value}))}><option value="">All</option>{["pending","expired","granted","denied","revoked","consumed"].map(x=><option key={x}>{x}</option>)}</select></div><div className="flex items-end"><Button onClick={()=>void refresh()}>Apply filters</Button></div></section>{selected.length>1&&<Button disabled={busy||items.filter(x=>selected.includes(x.id)).some(x=>x.risk!=="low")||new Set(items.filter(x=>selected.includes(x.id)).map(x=>`${x.connector}:${x.method}`)).size!==1} onClick={()=>void bulk()}>Approve selected low-risk homogeneous intents</Button>}{!items.length&&!error?<EmptyState title="No approval requests" description="Eligible requests will appear here with their authoritative intent and expiry."/>:<ul className="space-y-2">{items.map(x=><li key={x.id} className="flex items-center gap-3 rounded-lg border p-3"><input aria-label={`Select ${x.connector} ${x.method}`} type="checkbox" checked={selected.includes(x.id)} disabled={x.risk!=="low"||x.status!=="pending"} onChange={e=>setSelected(v=>e.target.checked?[...v,x.id]:v.filter(id=>id!==x.id))}/><button type="button" className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left" onClick={()=>void open(x)}><span className="truncate"><b>{x.connector} · {x.method}</b><span className="block text-xs text-muted-foreground">{x.workflow.name} · {x.requester.name} · due {new Date(x.deadline).toLocaleString()}</span></span><span className="flex shrink-0 gap-2"><span>{x.risk} risk</span><StatusPill state={x.status==="pending"?"proposed":x.status==="granted"||x.status==="consumed"?"approved":x.status==="denied"?"denied":"pending"}/></span></button></li>)}</ul>}<ApprovalDrawer open={!!active} onOpenChange={open=>{if(!open)setActive(null)}} integration={active?.connector||""} method={active?.method||""} payloadDigest={active?.approval_digest||""} state={active?.status==="denied"?"denied":active?.status==="granted"||active?.status==="consumed"?"approved":active?.status==="pending"?"proposed":"pending"} busy={busy} onApprove={active?.status==="pending"&&(!high||confirmRisk)?()=>void decide("approve"):undefined} onDeny={active?.status==="pending"?()=>void decide("deny"):undefined} summary={active&&<div className="space-y-4"><dl className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2"><div><dt>Workflow / run</dt><dd>{active.workflow.name} · {active.run_id}</dd></div><div><dt>Workspace / requester</dt><dd>{active.workspace.name} · {active.requester.name}</dd></div><div><dt>Risk / expiry</dt><dd>{active.risk} · {new Date(active.deadline).toLocaleString()}</dd></div><div><dt>Target / connection</dt><dd>{String(active.target||"Not provided")} · {active.connection_ref||"No connection reference"}</dd></div><div><dt>Scope</dt><dd>{active.approval_scope}</dd></div><div><dt>Source artifact</dt><dd>{active.source_artifact_id||"Not available"}</dd></div></dl><p><b>Reason:</b> {active.reason||"No reason was recorded."}</p><div className="grid gap-3 md:grid-cols-2"><div><h3 className="font-semibold">Proposed action</h3><pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{JSON.stringify(active.proposed_action,null,2)}</pre></div><div><h3 className="font-semibold">Pre-action snapshot</h3><pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{Object.keys(active.pre_action_snapshot||{}).length?JSON.stringify(active.pre_action_snapshot,null,2):"Comparison baseline unavailable; review proposed fields directly."}</pre></div></div><Label htmlFor="approval-comment">Comment</Label><Textarea id="approval-comment" value={comment} onChange={e=>setComment(e.target.value)} placeholder="Decision context or reviewer note"/><Button variant="outline" onClick={()=>void saveComment()} disabled={busy}>Save comment</Button><div className="flex gap-2"><Input aria-label="Assignee user ID" value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Assign to workspace member ID"/><Button variant="outline" onClick={()=>void assign()} disabled={busy||!assignee||active.status!=="pending"}>Assign</Button></div>{high&&<label className="flex items-start gap-2 text-sm font-medium text-red-800"><input type="checkbox" checked={confirmRisk} onChange={e=>setConfirmRisk(e.target.checked)}/> I reviewed the exact target and confirm this high-risk or destructive action.</label>}{active.status==="granted"&&<Button onClick={()=>void executeApproved()} disabled={busy}>Execute approved action</Button>}<Button variant="outline" onClick={()=>void revoke()} disabled={busy||!["pending","granted"].includes(active.status)}>Revoke approval</Button><h3 className="font-semibold">Review history</h3><ol className="max-h-40 space-y-1 overflow-auto text-xs">{(active.audit||[]).map((a,i)=><li key={i}>{String(a.action)} · {String(a.actor)} · {String(a.created_at)} · digest {String(a.intent_digest)} · {String(a.comment)}</li>)}</ol><p className="text-xs text-muted-foreground">Intent identity is server-bound to digest {active.intent_digest}. Changing action fields requires a new intent and approval.</p></div>}/></AppLayout>
 }

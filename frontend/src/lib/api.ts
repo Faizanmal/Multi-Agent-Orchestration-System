@@ -4,6 +4,7 @@
  */
 
 import axios, { AxiosInstance, AxiosResponse } from 'axios';
+import { getAccessToken, setAccessToken } from '@/lib/access-token';
 
 // Types for API responses
 export interface AgentConfiguration {
@@ -186,6 +187,9 @@ export interface MCPTool {
   version: string;
   parameters_schema: Record<string, unknown>;
   capabilities: string[];
+  risk_level?: string;
+  required_permissions?: string[];
+  trust_boundary?: string;
   is_active: boolean;
   usage_count: number;
   success_rate: number;
@@ -435,6 +439,10 @@ class ApiClient {
         if (token) {
           config.headers.Authorization = `Bearer ${token}`;
         }
+        const workspaceId = typeof window !== 'undefined'
+          ? localStorage.getItem('ia_workspace_hint_v1')
+          : null;
+        if (workspaceId) config.headers['X-Workspace-ID'] = workspaceId;
 
         if (typeof process !== 'undefined' && process.env.NODE_ENV === 'development') {
           console.debug('API Request:', {
@@ -517,29 +525,17 @@ class ApiClient {
     );
   }
 
-  // JWT lives in access_token (AuthContext). Fall back to legacy keys.
+  // Only the short-lived token held in page memory is available to API calls.
   private getAuthToken(): string | null {
-    if (typeof window === 'undefined') return null;
-    return (
-      localStorage.getItem('access_token') ||
-      localStorage.getItem('auth_token') ||
-      localStorage.getItem('token')
-    );
+    return getAccessToken();
   }
 
   public setAuthToken(token: string): void {
-    if (typeof window === 'undefined') return;
-    localStorage.setItem('access_token', token);
-    localStorage.setItem('auth_token', token);
+    setAccessToken(token);
   }
 
   private removeAuthToken(): void {
-    if (typeof window === 'undefined') return;
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('refreshToken');
+    setAccessToken(null);
   }
 
   // Agent Management APIs
@@ -628,7 +624,8 @@ class ApiClient {
       {
         session_id: sessionId,
         ...messageData
-      }
+      },
+      { headers: { 'Idempotency-Key': crypto.randomUUID() } }
     );
     return response.data;
   }
@@ -703,6 +700,10 @@ class ApiClient {
     }
   }
 
+  public async getRunOperationsMetrics(): Promise<AxiosResponse> {
+    return this.client.get('/health/operations/runs/');
+  }
+
   // Workflow APIs
   public async saveWorkflow(workflow: WorkflowDefinition): Promise<{ success: boolean; message?: string }> {
     const response = await this.client.post('/agents/api/workflows/save_workflow/', workflow);
@@ -713,7 +714,7 @@ class ApiClient {
     const response = await this.client.post('/agents/api/workflows/execute_workflow/', {
       workflow_definition: workflowDefinition,
       input_data: inputData
-    });
+    }, { headers: { 'Idempotency-Key': crypto.randomUUID() } });
     return response.data;
   }
 
@@ -1134,6 +1135,25 @@ class ApiClient {
 
   public async getIntegrationActivity(): Promise<{ results: Array<Record<string, unknown>> }> {
     const response = await this.client.get('/api-integrations/api/activity/');
+    return response.data;
+  }
+
+  public async getWorkspaceConnections(): Promise<{ results: Array<Record<string, unknown>> }> {
+    const response = await this.client.get('/api-integrations/api/connections/');
+    return response.data;
+  }
+
+  public async createWorkspaceConnection(data: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await this.client.post('/api-integrations/api/connections/', data);
+    return response.data;
+  }
+
+  public async revokeWorkspaceConnection(id: string): Promise<void> {
+    await this.client.delete(`/api-integrations/api/connections/${id}/`);
+  }
+
+  public async rotateWorkspaceConnection(id: string): Promise<Record<string, unknown>> {
+    const response = await this.client.post(`/api-integrations/api/connections/${id}/`);
     return response.data;
   }
 
@@ -1782,6 +1802,16 @@ class ApiClient {
   public async getWorkflow(workflowId: string): Promise<AxiosResponse> {
     return this.client.get(`/workflow-builder/api/workflows/${workflowId}/`);
   }
+
+  public async updateVisualWorkflow(id: string, data: Record<string, unknown>, expected_revision: number): Promise<AxiosResponse> {
+    return this.client.patch(`/workflow-builder/api/workflows/${id}/`, { ...data, expected_revision });
+  }
+  public async validateVisualWorkflow(id: string): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/workflows/${id}/validate/`); }
+  public async previewVisualWorkflow(id: string, input_data: Record<string, unknown>, version_id?: string): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/workflows/${id}/preview/`, { input_data, version_id }); }
+  public async publishVisualWorkflow(id: string, change_description: string, expected_revision: number): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/workflows/${id}/publish/`, { change_description, expected_revision }); }
+  public async getVisualWorkflowVersions(id: string): Promise<AxiosResponse> { return this.client.get(`/workflow-builder/api/workflows/${id}/versions/`); }
+  public async runVisualWorkflow(id: string, input_data: Record<string, unknown>, version_id?: string, idempotencyKey = crypto.randomUUID()): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/workflows/${id}/execute/`, { input_data, version_id }, { headers: { 'Idempotency-Key': idempotencyKey } }); }
+  public async cloneWorkflow(id: string): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/workflows/${id}/duplicate/`); }
   
   public async createWorkflow(data: {
     name: string;
@@ -1797,8 +1827,8 @@ class ApiClient {
     return this.client.patch(`/workflow-builder/api/workflows/${workflowId}/`, data);
   }
   
-  public async executeWorkflow(workflowId: string, data?: Record<string, unknown>): Promise<AxiosResponse> {
-    return this.client.post(`/workflow-builder/api/workflows/${workflowId}/execute/`, data || {});
+  public async executeWorkflow(workflowId: string, data?: Record<string, unknown>, idempotencyKey = crypto.randomUUID()): Promise<AxiosResponse> {
+    return this.client.post(`/workflow-builder/api/workflows/${workflowId}/execute/`, data || {}, { headers: { 'Idempotency-Key': idempotencyKey } });
   }
   
   public async validateWorkflow(workflowId: string): Promise<AxiosResponse> {
@@ -1820,11 +1850,75 @@ class ApiClient {
     created_after?: string;
     created_before?: string;
     approval_required?: string;
+    risk?: string;
     page?: number;
     page_size?: number;
   }): Promise<AxiosResponse> {
     return this.client.get('/workflow-builder/api/executions/', { params });
   }
+
+  public async getRunInspector(runId: string, params?: {after?: number; page?: number; page_size?: number; timeline_offset?: number}): Promise<AxiosResponse> {
+    return this.client.get(`/workflow-builder/api/executions/${runId}/inspector/`, {params});
+  }
+  public async downloadRunTrace(runId: string): Promise<AxiosResponse> {
+    return this.client.get(`/workflow-builder/api/executions/${runId}/trace/`);
+  }
+  public async getRunManifest(runId: string): Promise<AxiosResponse> {
+    return this.client.get(`/workflow-builder/api/executions/${runId}/manifest/`);
+  }
+
+  public async compareRunEffects(runId: string, candidateReplayId: string): Promise<AxiosResponse> {
+    return this.client.post(`/workflow-builder/api/executions/${runId}/compare_effects/`, { candidate_replay_id: candidateReplayId });
+  }
+  public async getRegressionCases(workflowId: string): Promise<AxiosResponse> { return this.client.get('/workflow-builder/api/regression-cases/', {params:{workflow_id:workflowId}}); }
+  public async createRegressionCase(data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post('/workflow-builder/api/regression-cases/', data); }
+  public async updateRegressionCase(id: string, data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.patch(`/workflow-builder/api/regression-cases/${id}/`, data); }
+  public async getReleaseGate(workflowId: string, workspaceId: string): Promise<AxiosResponse> { return this.client.get(`/workflow-builder/api/release-gates/${workflowId}/policy/`, {params:{workspace_id:workspaceId}}); }
+  public async getWorkspacePolicies(workspaceId: string): Promise<AxiosResponse> { return this.client.get(`/policy/api/workspaces/${workspaceId}/versions/`, {headers: {"X-Workspace-ID": workspaceId}}); }
+  public async getWorkspacePolicyDiff(workspaceId: string, versionId: string): Promise<AxiosResponse> { return this.client.get(`/policy/api/workspaces/${workspaceId}/versions/${versionId}/`, {headers: {"X-Workspace-ID": workspaceId}}); }
+  public async createWorkspacePolicyVersion(workspaceId: string, payload: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post(`/policy/api/workspaces/${workspaceId}/versions/`, payload, {headers: {"X-Workspace-ID": workspaceId}}); }
+  public async runWorkspacePolicyLifecycle(workspaceId: string, versionId: string, action: 'test' | 'review' | 'activate'): Promise<AxiosResponse> { return this.client.post(`/policy/api/workspaces/${workspaceId}/versions/${versionId}/${action}/`, {}, {headers: {"X-Workspace-ID": workspaceId}}); }
+  public async preflightWorkspacePolicy(workspaceId: string, payload: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post(`/policy/api/workspaces/${workspaceId}/preflight/`, payload, {headers: {"X-Workspace-ID": workspaceId}}); }
+  public async generatePolicyRegressionCase(workspaceId: string, evaluationId: string): Promise<AxiosResponse> { return this.client.post(`/policy/api/workspaces/${workspaceId}/evaluations/${evaluationId}/regression-case/`, {}, {headers: {"X-Workspace-ID": workspaceId}}); }
+  public async saveReleaseGate(workflowId: string, data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.put(`/workflow-builder/api/release-gates/${workflowId}/policy/`, data); }
+  public async getProductAnalyticsDashboard(): Promise<AxiosResponse> { return this.client.get('/product/api/product-analytics/dashboard/'); }
+  public async getWorkspaceFeatureFlags(workspaceId: string): Promise<AxiosResponse> { return this.client.get('/product/api/feature-flags/', {params:{workspace_id:workspaceId}}); }
+  public async setFeatureFlag(data: {key:string;enabled:boolean;rollout_stage:'internal'|'invite_only'|'small_cohort'|'public';workspace_allowlist:string[];reason:string}): Promise<AxiosResponse> { return this.client.put('/product/api/feature-flags/', data); }
+  public async getAnalyticsPreference(workspaceId:string): Promise<AxiosResponse> { return this.client.get('/product/api/analytics-preference/', {headers:{"X-Workspace-ID":workspaceId}}); }
+  public async setAnalyticsPreference(workspaceId:string,optOut:boolean): Promise<AxiosResponse> { return this.client.put('/product/api/analytics-preference/', {analytics_opt_out:optOut}, {headers:{"X-Workspace-ID":workspaceId}}); }
+  public async evaluateRelease(workflowId: string, data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/release-gates/${workflowId}/evaluate/`, data); }
+  public async createReleaseOverride(workflowId: string, data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/release-gates/${workflowId}/override/`, data); }
+  public async downloadRunEvidence(runId: string): Promise<AxiosResponse> {
+    return this.client.get(`/workflow-builder/api/executions/${runId}/evidence/`);
+  }
+  public async getRunReplayPreflight(runId: string): Promise<AxiosResponse> {
+    return this.client.get(`/workflow-builder/api/executions/${runId}/replay_preflight/`);
+  }
+  public async getReplayCandidates(workflowId: string): Promise<AxiosResponse> {
+    return this.client.get(`/workflow-builder/api/workflows/${workflowId}/versions/`);
+  }
+  public async createReplayJob(data: Record<string, unknown>): Promise<AxiosResponse> {
+    const workspaceId = String(data.workspace_id || "");
+    return this.client.post('/workflow-builder/api/replays/', data, {headers: {"Idempotency-Key": String(data.idempotency_key || ""), "X-Workspace-ID": workspaceId}});
+  }
+  public async getReplayJob(id: string): Promise<AxiosResponse> {
+    return this.client.get(`/workflow-builder/api/replays/${id}/`);
+  }
+  public async cancelReplayJob(id: string): Promise<AxiosResponse> {
+    return this.client.post(`/workflow-builder/api/replays/${id}/cancel/`);
+  }
+  public async cancelRun(runId: string): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/executions/${runId}/cancel/`); }
+  public async cloneWorkflowFromRun(runId: string): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/executions/${runId}/clone_workflow/`); }
+
+  public async getApprovals(params?: Record<string, string | number>): Promise<AxiosResponse> { return this.client.get('/workflow-builder/api/approvals/', {params}); }
+  public async openApprovalForReview(effect_id: string, assigned_to?: string): Promise<AxiosResponse> { return this.client.post('/workflow-builder/api/approvals/open_for_review/', {effect_id, assigned_to}); }
+  public async getApproval(id: string): Promise<AxiosResponse> { return this.client.get(`/workflow-builder/api/approvals/${id}/`); }
+  public async decideApproval(id: string, data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/approvals/${id}/decide/`, data); }
+  public async assignApproval(id: string, data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/approvals/${id}/assign/`, data); }
+  public async revokeApproval(id: string, data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/approvals/${id}/revoke/`, data); }
+  public async commentApproval(id: string, data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/approvals/${id}/comment/`, data); }
+  public async bulkApprove(data: Record<string, unknown>): Promise<AxiosResponse> { return this.client.post('/workflow-builder/api/approvals/bulk_approve/', data); }
+  public async executeApprovedEffect(id: string): Promise<AxiosResponse> { return this.client.post(`/workflow-builder/api/approvals/${id}/execute_approved/`); }
 
   // Scheduled automations
   public async getAutomations(): Promise<AxiosResponse> {
@@ -1849,6 +1943,34 @@ class ApiClient {
 
   public async getIntegrationTools(): Promise<AxiosResponse> {
     return this.client.get('/api-integrations/api/tools/');
+  }
+
+  public async getDocumentCases(): Promise<AxiosResponse> {
+    return this.client.get('/workflow-builder/api/documents/');
+  }
+  public async createDocumentCase(data: FormData, idempotencyKey: string): Promise<AxiosResponse> {
+    return this.client.post('/workflow-builder/api/documents/', data, { headers: { 'Content-Type': 'multipart/form-data', 'Idempotency-Key': idempotencyKey } });
+  }
+  public async getDocumentCase(id: string): Promise<AxiosResponse> {
+    return this.client.get(`/workflow-builder/api/documents/${id}/`);
+  }
+  public async retryDocumentCase(id: string, idempotencyKey: string): Promise<AxiosResponse> {
+    return this.client.post(`/workflow-builder/api/documents/${id}/retry/`, {}, { headers: { 'Idempotency-Key': idempotencyKey } });
+  }
+  public async reviewDocumentCase(id: string, data: Record<string, unknown>): Promise<AxiosResponse> {
+    return this.client.patch(`/workflow-builder/api/documents/${id}/review/`, data);
+  }
+  public async exportDocumentCase(id: string, idempotencyKey: string): Promise<AxiosResponse> {
+    return this.client.post(`/workflow-builder/api/documents/${id}/export/`, { mode: 'mock_read_only' }, { headers: { 'Idempotency-Key': idempotencyKey } });
+  }
+  public async getAuditEvents(params: Record<string, string>): Promise<AxiosResponse> {
+    return this.client.get('/api/auth/audit-log/', { params });
+  }
+  public async updateAuditRetention(data: {retention_days: number; legal_hold: boolean}): Promise<AxiosResponse> {
+    return this.client.put('/api/auth/audit-log/', data);
+  }
+  public async exportAuditEvents(params: Record<string, string>): Promise<AxiosResponse<Blob>> {
+    return this.client.get('/api/auth/audit-log/', { params: { ...params, export: 'csv' }, responseType: 'blob' });
   }
 }
 

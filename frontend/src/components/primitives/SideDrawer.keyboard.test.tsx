@@ -27,7 +27,7 @@ describe("SideDrawer keyboard", () => {
 describe("DataTable", () => {
   it("shows empty state when there are no rows", () => {
     render(
-      <DataTable
+      <DataTable<{ id: string }>
         columns={[{ id: "n", header: "Name", cell: (r) => r.id }]}
         rows={[]}
         emptyTitle="No rows"

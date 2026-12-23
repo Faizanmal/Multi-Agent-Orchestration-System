@@ -2,9 +2,13 @@
 
 /**
  * Legacy hook — prefer `@/contexts/AuthContext`.
- * Kept for AuthForm and other older callers; stores the same JWT keys.
+ * Kept for AuthForm and other older callers; access tokens stay in memory and
+ * refresh tokens are held in an HttpOnly cookie by the API.
  */
 import { useState, useCallback } from 'react';
+import { getAccessToken, setAccessToken } from '@/lib/access-token';
+
+const cookieAuthHeaders = { 'Content-Type': 'application/json', 'X-Auth-Transport': 'cookie' };
 
 interface LoginCredentials {
   username: string;
@@ -34,14 +38,16 @@ export function useAuth() {
       // Prefer email; if username was given without @, try as email first then legacy login
       let response = await fetch(`${apiUrl}/api/auth/v2/login/`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: cookieAuthHeaders,
+        credentials: 'include',
         body: JSON.stringify(body),
       });
 
       if (!response.ok && !identifier.includes('@')) {
         response = await fetch(`${apiUrl}/api/auth/login/`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: cookieAuthHeaders,
+          credentials: 'include',
           body: JSON.stringify({ username: identifier, password: credentials.password }),
         });
       }
@@ -53,9 +59,7 @@ export function useAuth() {
 
       const data = await response.json();
       const access = data.access_token || data.access;
-      const refresh = data.refresh_token || data.refresh;
-      if (access) localStorage.setItem('access_token', access);
-      if (refresh) localStorage.setItem('refresh_token', refresh);
+      if (access) setAccessToken(access);
       if (data.user) localStorage.setItem('user', JSON.stringify(data.user));
       return true;
     } catch (err) {
@@ -73,7 +77,8 @@ export function useAuth() {
     try {
       const response = await fetch(`${apiUrl}/api/auth/v2/register/`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: cookieAuthHeaders,
+        credentials: 'include',
         body: JSON.stringify({
           email: userData.email,
           password: userData.password,
@@ -87,8 +92,7 @@ export function useAuth() {
       }
 
       const responseData = await response.json();
-      localStorage.setItem('access_token', responseData.access_token);
-      localStorage.setItem('refresh_token', responseData.refresh_token);
+      if (responseData.access_token) setAccessToken(responseData.access_token);
       if (responseData.user) localStorage.setItem('user', JSON.stringify(responseData.user));
       return true;
     } catch (err) {
@@ -100,28 +104,34 @@ export function useAuth() {
   }, [apiUrl]);
 
   const logout = useCallback(() => {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
+    const access = getAccessToken();
+    if (access) {
+      void fetch(`${apiUrl}/api/auth/logout-current/`, {
+        method: 'POST',
+        headers: { ...cookieAuthHeaders, Authorization: `Bearer ${access}` },
+        credentials: 'include',
+        body: JSON.stringify({}),
+      }).catch(() => {});
+    }
+    setAccessToken(null);
     localStorage.removeItem('auth_token');
     localStorage.removeItem('token');
     localStorage.removeItem('refreshToken');
     localStorage.removeItem('user');
-  }, []);
+  }, [apiUrl]);
 
   const refreshToken = useCallback(async (): Promise<boolean> => {
-    const refresh = localStorage.getItem('refresh_token') || localStorage.getItem('refreshToken');
-    if (!refresh) return false;
-
     try {
       const response = await fetch(`${apiUrl}/api/auth/refresh/`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refresh }),
+        headers: cookieAuthHeaders,
+        credentials: 'include',
+        body: JSON.stringify({}),
       });
       if (!response.ok) return false;
       const data = await response.json();
-      localStorage.setItem('access_token', data.access_token);
-      if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token);
+      if (!data.access_token) return false;
+      setAccessToken(data.access_token);
       return true;
     } catch {
       return false;
@@ -139,7 +149,7 @@ export function useAuth() {
   }, []);
 
   const isAuthenticated = useCallback(() => {
-    return !!(localStorage.getItem('access_token') || localStorage.getItem('token'));
+    return !!getAccessToken();
   }, []);
 
   return { login, register, logout, refreshToken, getUser, isAuthenticated, loading, error };

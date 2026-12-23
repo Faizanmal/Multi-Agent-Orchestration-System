@@ -95,6 +95,16 @@ class APICallResultSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "timestamp", "integration_name"]  # noqa: RUF012
 
+    def to_representation(self, instance):
+        from .providers.base import _collect_secret_values, _redact
+
+        payload = super().to_representation(instance)
+        try:
+            secrets = _collect_secret_values(instance.integration.get_auth_data() or {})
+        except Exception:  # noqa: BLE001
+            secrets = []
+        return _redact(payload, secrets)
+
 
 class IntegrationUsageSerializer(serializers.ModelSerializer):
     class Meta:

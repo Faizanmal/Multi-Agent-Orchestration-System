@@ -2,6 +2,7 @@
  * Lightweight product funnel analytics.
  * Persists events locally and optionally forwards to NEXT_PUBLIC_ANALYTICS_ENDPOINT.
  */
+import { getAccessToken } from '@/lib/access-token';
 
 export type FunnelEvent =
   | 'signup_completed'
@@ -62,9 +63,7 @@ export function trackEvent(event: FunnelEvent, props: EventProps = {}) {
   if (!endpoint) return;
 
   const token =
-    localStorage.getItem('access_token') ||
-    localStorage.getItem('auth_token') ||
-    localStorage.getItem('token');
+    getAccessToken();
 
   void fetch(endpoint, {
     method: 'POST',

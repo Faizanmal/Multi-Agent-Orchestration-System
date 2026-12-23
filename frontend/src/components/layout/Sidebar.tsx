@@ -35,6 +35,7 @@ import {
   Package,
   GitCompare,
   Rocket,
+  Shield,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -58,6 +59,7 @@ import {
 } from "@/lib/navigation";
 
 const ICON_BY_HREF: Record<string, LucideIcon> = {
+  "/documents": FileText,
   "/workflows": Workflow,
   "/runs": Activity,
   "/approvals": CheckSquare,
@@ -81,6 +83,8 @@ const ICON_BY_HREF: Record<string, LucideIcon> = {
   "/settings/reports": FileText,
   "/settings/notifications": Bell,
   "/settings/team": Users,
+  "/settings/audit": Shield,
+  "/settings/operations": Activity,
   "/settings/billing": CreditCard,
   "/settings/design-system": Layers,
 };

@@ -10,6 +10,7 @@ export type RunListItem = {
   workflowName: string;
   workflowId?: string;
   status: string;
+  risk: string;
   startedAt?: string | null;
   initiatorId?: string | null;
 };
@@ -21,6 +22,7 @@ export type RunsFilterParams = {
   created_after?: string;
   created_before?: string;
   approval_required?: boolean;
+  risk?: string;
   page?: number;
   page_size?: number;
 };
@@ -56,7 +58,8 @@ function mapRuns(list: unknown[]): RunListItem[] {
         : workflow?.id
           ? String(workflow.id)
           : undefined,
-      status: String(row.status ?? "unknown"),
+      status: String(row.display_status ?? row.status ?? "unknown"),
+      risk: String(row.risk_level ?? "low"),
       startedAt:
         (row.started_at as string | null | undefined) ??
         (row.startedAt as string | null | undefined) ??
@@ -89,6 +92,7 @@ export async function loadRuns(
         created_after?: string;
         created_before?: string;
         approval_required?: string;
+        risk?: string;
         page?: number;
         page_size?: number;
       } = {
@@ -98,6 +102,7 @@ export async function loadRuns(
         created_after: filters.created_after || undefined,
         created_before: filters.created_before || undefined,
         approval_required: filters.approval_required ? "true" : undefined,
+        risk: filters.risk || undefined,
         page,
         page_size: pageSize,
       };

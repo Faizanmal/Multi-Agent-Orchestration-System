@@ -93,6 +93,21 @@ class TaskSerializer(serializers.ModelSerializer):
             fields["session_id"].queryset = Session.objects.filter(user=user)
         return fields
 
+    def validate(self, attrs):
+        instance = self.instance
+        if (
+            instance is not None
+            and instance.effect_reconciliation_required
+            and attrs.get("status", instance.status) in {
+                TaskStatus.PENDING,
+                TaskStatus.IN_PROGRESS,
+            }
+        ):
+            raise serializers.ValidationError({
+                "status": "This task requires operator effect reconciliation before it can be retried."
+            })
+        return attrs
+
     class Meta:
         model = Task
         fields = [  # noqa: RUF012
@@ -102,6 +117,7 @@ class TaskSerializer(serializers.ModelSerializer):
             "task_type",
             "input_data",
             "output_data",
+            "effect_reconciliation_required",
             "status",
             "priority",
             "assigned_agent",
@@ -124,6 +140,7 @@ class TaskSerializer(serializers.ModelSerializer):
             "started_at",
             "completed_at",
             "actual_duration",
+            "effect_reconciliation_required",
         ]
 
         extra_kwargs = {  # noqa: RUF012

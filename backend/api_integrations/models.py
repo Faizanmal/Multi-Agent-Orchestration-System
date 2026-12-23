@@ -6,9 +6,75 @@ from django.contrib.auth import get_user_model
 from django.db import models
 
 from authentication.encryption_utils import encryption_util
+from authentication.models import Workspace
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
+
+
+class IntegrationConnection(models.Model):
+    """Workspace-scoped reference to an encrypted provider credential."""
+
+    STATUS_CHOICES = (
+        ("active", "Active"),
+        ("expired", "Expired"),
+        ("revoked", "Revoked"),
+        ("error", "Error"),
+    )
+    HEALTH_CHOICES = (
+        ("unknown", "Unknown"),
+        ("healthy", "Healthy"),
+        ("degraded", "Degraded"),
+        ("unhealthy", "Unhealthy"),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey(
+        Workspace, on_delete=models.CASCADE, related_name="integration_connections"
+    )
+    integration = models.ForeignKey(
+        "api_integrations.APIIntegration",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="connection_records",
+    )
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="integration_connections",
+    )
+    provider = models.CharField(max_length=100)
+    region = models.CharField(max_length=64, blank=True, default="")
+    scopes = models.JSONField(default=list)
+    allowed_tools = models.JSONField(default=list)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="active")
+    health = models.CharField(max_length=16, choices=HEALTH_CHOICES, default="unknown")
+    expires_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    encrypted_credentials = models.TextField(blank=True, editable=False)
+    credential_key_id = models.CharField(max_length=100, blank=True, editable=False)
+    rate_limit = models.JSONField(default=dict, blank=True)
+    budget_limit = models.DecimalField(
+        max_digits=12, decimal_places=4, null=True, blank=True
+    )
+    budget_used = models.DecimalField(max_digits=12, decimal_places=4, default=0)
+    calls_in_window = models.PositiveIntegerField(default=0)
+    rate_window_started_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["workspace", "provider", "status"],
+                name="api_intconn_ws_prov_status",
+            )
+        ]  # noqa: RUF012
+
+    def __str__(self):
+        return f"{self.provider} connection ({self.workspace_id})"
 
 
 class APIIntegration(models.Model):
@@ -86,6 +152,11 @@ class APIIntegration(models.Model):
 
     def get_auth_data(self):
         """Retrieve and decrypt authentication data"""
+        from .credential_context import credentials_for
+
+        authorized = credentials_for(self.pk)
+        if authorized is not None:
+            return authorized
         if self.encrypted_auth_data:
             try:
                 decrypted_string = encryption_util.decrypt(self.encrypted_auth_data)

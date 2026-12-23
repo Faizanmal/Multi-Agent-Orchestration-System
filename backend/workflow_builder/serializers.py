@@ -42,16 +42,44 @@ class VisualWorkflowSerializer(serializers.ModelSerializer):
             "last_executed",
             "created_at",
             "updated_at",
+            "version",
+            "draft_revision",
+            "published_version",
         )
 
 
 class WorkflowExecutionSerializer(serializers.ModelSerializer):
     workflow_name = serializers.CharField(source="workflow.name", read_only=True)
+    input_data = serializers.SerializerMethodField()
+    output_data = serializers.SerializerMethodField()
+    error_message = serializers.SerializerMethodField()
+    display_status = serializers.SerializerMethodField()
+
+    @staticmethod
+    def _sanitize(value):
+        from orchestration_contracts.provenance import scrub
+        return scrub(value)
+
+    def get_input_data(self, obj):
+        return self._sanitize(obj.input_data)
+
+    def get_output_data(self, obj):
+        return self._sanitize(obj.output_data)
+
+    def get_error_message(self, obj):
+        return self._sanitize(obj.error_message)
+
+    def get_display_status(self, obj):
+        if obj.status == "failed" and obj.error_category == "policy":
+            return "failed_policy"
+        if obj.status == "failed" and obj.error_category == "transient":
+            return "failed_transient"
+        return obj.status
 
     class Meta:
         model = WorkflowExecution
         fields = "__all__"
-        read_only_fields = ("id", "created_at")
+        read_only_fields = ("id", "created_at", "workflow_version", "risk_level", "error_category", "stop_reason", "approved_actions", "executed_actions")
 
 
 class WorkflowVersionSerializer(serializers.ModelSerializer):

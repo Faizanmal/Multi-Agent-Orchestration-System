@@ -110,9 +110,9 @@ def deprecated(sunset_date: str, alternative: str | None = None):
                     response["Link"] = f'<{alternative}>; rel="alternate"'
 
                 # Log deprecation warning
+                route = getattr(getattr(request, "resolver_match", None), "route", None) or "unmatched"
                 logger.warning(
-                    f"Deprecated endpoint called: {request.path} "
-                    f"(sunset: {sunset_date})"
+                    "deprecated_endpoint route=%s sunset=%s", route, sunset_date
                 )
 
             return response

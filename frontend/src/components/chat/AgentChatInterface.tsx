@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/hooks/use-toast';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from '@/components/chat/SafeMarkdown';
 import remarkGfm from 'remark-gfm';
 import apiClient from '@/lib/api';
 import Link from 'next/link';
@@ -369,12 +369,12 @@ export default function AgentChatInterface() {
                     )}
                     {message.sender === 'agent' ? (
                       <div className="text-sm prose prose-sm max-w-none dark:prose-invert">
-                        <ReactMarkdown 
+                        <SafeMarkdown
                           key={message.id}
                           remarkPlugins={[remarkGfm]}
                         >
                           {message.content}
-                        </ReactMarkdown>
+                        </SafeMarkdown>
                       </div>
                     ) : (
                       <p className="text-sm">{message.content}</p>

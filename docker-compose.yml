@@ -11,9 +11,10 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DEBUG=True
-      - DATABASE_URL=postgresql://postgres:password@postgres:5432/multi_agent_db
-      - REDIS_URL=redis://redis:6379/0
+      - DEBUG=${DEBUG:-False}
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in environment or .env}
+      - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL for the postgres service}
+      - REDIS_URL=redis://host.docker.internal:6382/0
       - GROQ_API_KEY=${GROQ_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
     volumes:
@@ -22,7 +23,8 @@ services:
       - static_volume:/app/staticfiles
     depends_on:
       - postgres
-      - redis
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command: >
       sh -c "python manage.py collectstatic --noinput &&
              python manage.py migrate &&
@@ -53,24 +55,12 @@ services:
     environment:
       - POSTGRES_DB=multi_agent_db
       - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=password
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in environment or .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
     ports:
-      - "5432:5432"
-    networks:
-      - multi_agent_network
-
-  # Redis for Caching and Channels
-  redis:
-    image: redis:7-alpine
-    container_name: multi_agent_redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    command: redis-server --appendonly yes
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     networks:
       - multi_agent_network
 
@@ -81,9 +71,10 @@ services:
       dockerfile: Dockerfile
     container_name: multi_agent_celery_worker
     environment:
-      - DEBUG=True
-      - DATABASE_URL=postgresql://postgres:password@postgres:5432/multi_agent_db
-      - REDIS_URL=redis://redis:6379/0
+      - DEBUG=${DEBUG:-False}
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in environment or .env}
+      - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL for the postgres service}
+      - REDIS_URL=redis://host.docker.internal:6382/0
       - GROQ_API_KEY=${GROQ_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
     volumes:
@@ -91,8 +82,9 @@ services:
       - media_volume:/app/media
     depends_on:
       - postgres
-      - redis
-    command: celery -A backend worker --loglevel=info
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: celery -A backend worker --loglevel=info --queues=celery,agents_ws_0,agents_ws_1,agents_ws_2,agents_ws_3,agents_ws_4,agents_ws_5,agents_ws_6,agents_ws_7
     networks:
       - multi_agent_network
 
@@ -103,14 +95,16 @@ services:
       dockerfile: Dockerfile
     container_name: multi_agent_celery_beat
     environment:
-      - DEBUG=True
-      - DATABASE_URL=postgresql://postgres:password@postgres:5432/multi_agent_db
-      - REDIS_URL=redis://redis:6379/0
+      - DEBUG=${DEBUG:-False}
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in environment or .env}
+      - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL for the postgres service}
+      - REDIS_URL=redis://host.docker.internal:6382/0
     volumes:
       - ./backend:/app
     depends_on:
       - postgres
-      - redis
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command: celery -A backend beat --loglevel=info
     networks:
       - multi_agent_network
@@ -136,7 +130,6 @@ services:
 
 volumes:
   postgres_data:
-  redis_data:
   media_volume:
   static_volume:
 

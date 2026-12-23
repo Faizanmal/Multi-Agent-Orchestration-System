@@ -442,31 +442,12 @@ class WorkflowEngine:
         return result
 
     async def _execute_api_call(self, step: WorkflowStep, context: dict) -> Any:
-        """Execute external API call."""
-
-        import aiohttp
-
-        config = step.config
-        url = config.get("url", "")
-        method = config.get("method", "GET").upper()
-        headers = config.get("headers", {})
-
-        # Prepare request data
-        input_data = self._prepare_step_input(step, context)
-
-        async with aiohttp.ClientSession() as session:
-            if method == "GET":
-                async with session.get(
-                    url, headers=headers, params=input_data
-                ) as response:
-                    result = await response.json()
-            else:
-                async with session.request(
-                    method, url, headers=headers, json=input_data
-                ) as response:
-                    result = await response.json()
-
-        return result
+        """Fail closed; arbitrary URL nodes bypass the connection policy gateway."""
+        del step, context
+        return {
+            "status": "blocked",
+            "message": "Arbitrary API nodes are disabled; configure a scoped integration connection.",
+        }
 
     async def _execute_integration_call(self, step: WorkflowStep, context: dict) -> Any:
         """Execute a connected integration tool via IntegrationToolRegistry."""
@@ -490,7 +471,13 @@ class WorkflowEngine:
 
         result = await asyncio.get_event_loop().run_in_executor(
             None,
-            lambda: IntegrationToolRegistry.execute(tool_name, params, user=user),
+            lambda: IntegrationToolRegistry.execute(
+                tool_name,
+                params,
+                user=user,
+                run_id=context.get("run_id"),
+                node_id=str(getattr(step, "id", "")),
+            ),
         )
         if result.get("status") != "success":
             raise RuntimeError(result.get("message", "Integration call failed"))
@@ -518,6 +505,11 @@ class WorkflowEngine:
         title = config.get("title", "Workflow Update")
         channels = config.get("channels", ["in_app"])
         notification_type = config.get("notification_type", "info")
+        if not isinstance(channels, list) or any(channel != "in_app" for channel in channels):
+            return {
+                "status": "blocked",
+                "message": "External notification actions require the Action Gateway.",
+            }
         user_id = context.get("user_id")
 
         if user_id:
@@ -542,11 +534,11 @@ class WorkflowEngine:
                         },
                     ),
                 )
-                logger.info(f"Workflow notification sent to user {user_id}: {message}")
+                logger.info("In-app workflow notification recorded for user_id=%s", user_id)
             except Exception as e:  # noqa: BLE001
-                logger.warning(f"Notification delivery failed: {e}")
+                logger.warning("In-app workflow notification failed (%s).", type(e).__name__)
         else:
-            logger.info(f"Workflow notification (no user): {message}")
+            logger.info("Workflow notification skipped because there is no user context.")
 
         return {
             "title": title,

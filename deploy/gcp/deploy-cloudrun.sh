@@ -12,6 +12,16 @@
 #   bash deploy/gcp/deploy-cloudrun.sh
 set -euo pipefail
 
+if [[ ! -t 0 ]]; then
+  echo "Production deploy requires an interactive authorized-operator approval; use an approved Cloud Build trigger with approval enabled." >&2
+  exit 3
+fi
+read -r -p "This deploy targets production. Type DEPLOY PRODUCTION to continue: " production_approval
+if [[ "$production_approval" != "DEPLOY PRODUCTION" ]]; then
+  echo "Production deployment cancelled."
+  exit 3
+fi
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ENV_FILE="${ENV_FILE:-$ROOT/deploy/gcp/.env.cloudrun}"
 
@@ -32,6 +42,7 @@ REGION="${GCP_REGION:-us-central1}"
 REPO="${ARTIFACT_REGISTRY_REPO:-multi-agent}"
 SERVICE="${CLOUD_RUN_SERVICE:-multi-agent-api}"
 WORKER_SERVICE="${CLOUD_RUN_WORKER_SERVICE:-multi-agent-worker}"
+BEAT_SERVICE="${CLOUD_RUN_BEAT_SERVICE:-multi-agent-beat}"
 
 : "${SECRET_KEY:?Set SECRET_KEY}"
 : "${DATABASE_URL:?Set DATABASE_URL (Neon/Supabase pooled URL)}"
@@ -77,7 +88,7 @@ echo "==> Building & deploying (API + worker)"
 cd "${ROOT}"
 gcloud builds submit \
   --config=deploy/gcp/cloudbuild.yaml \
-  --substitutions=_REGION="${REGION}",_REPO="${REPO}",_SERVICE="${SERVICE}",_WORKER_SERVICE="${WORKER_SERVICE}",_MIN_INSTANCES=0,_MAX_INSTANCES=1,_WORKER_MIN_INSTANCES=0,_WORKER_MAX_INSTANCES=1
+  --substitutions=_REGION="${REGION}",_REPO="${REPO}",_SERVICE="${SERVICE}",_WORKER_SERVICE="${WORKER_SERVICE}",_BEAT_SERVICE="${BEAT_SERVICE}",_MIN_INSTANCES=0,_MAX_INSTANCES=2,_WORKER_MIN_INSTANCES=1,_WORKER_MAX_INSTANCES=2
 
 API_URL="$(gcloud run services describe "${SERVICE}" --region="${REGION}" --format='value(status.url)')"
 API_HOST="${API_URL#https://}"
@@ -87,10 +98,13 @@ echo "=============================================="
 echo " API:     ${API_URL}"
 echo " Health:  ${API_URL}/health/live/"
 echo " Worker:  ${WORKER_SERVICE} (Celery)"
+echo " Beat:    ${BEAT_SERVICE} (Celery scheduler)"
 echo "=============================================="
 echo ""
 echo "NEXT STEPS"
-echo "1) Update secrets with the real Cloud Run host, then redeploy once:"
+echo "1) Observe the 5% canary, then promote only after the approved window:"
+echo "     CLOUD_RUN_SERVICE=${SERVICE} GCP_REGION=${REGION} bash deploy/gcp/promote-cloudrun-canary.sh"
+echo "2) Update secrets with the real Cloud Run host, then redeploy once:"
 echo "     ALLOWED_HOSTS=${API_HOST},.run.app"
 echo "     CSRF_TRUSTED_ORIGINS=${API_URL}"
 echo "     # edit deploy/gcp/.env.cloudrun then:"

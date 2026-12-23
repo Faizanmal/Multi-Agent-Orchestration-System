@@ -1,17 +1,11 @@
+"""Atomic pre-admission for billable chat actions."""
+
 from django.http import JsonResponse
 
-from .usage import get_message_usage, get_tier_limit, increment_message_usage
+from .usage import QuotaExceeded, admit_usage, plan_for_workspace
 
 
 class QuotaEnforcementMiddleware:
-    """
-    Enforce monthly message quotas based on the workspace subscription tier.
-
-    Counts successful POSTs on the chat paths used by the product:
-    - /agents/api/messages/
-    - /agents/api/sessions/<id>/send_message/
-    """
-
     def __init__(self, get_response):
         self.get_response = get_response
 
@@ -20,44 +14,59 @@ class QuotaEnforcementMiddleware:
         if request.method != "POST":
             return False
         path = request.path.rstrip("/")
-        if path == "/agents/api/messages":
-            return True
-        return path.startswith("/agents/api/sessions/") and path.endswith(
-            "/send_message"
+        return path == "/agents/api/messages" or (
+            path.startswith("/agents/api/sessions/") and path.endswith("/send_message")
         )
 
     def __call__(self, request):
+        from .context import billing_scope
+
         if not self.is_billable_message_request(request):
-            return self.get_response(request)
-
+            workspace_id = None
+            if getattr(request.user, "is_authenticated", False):
+                memberships = request.user.workspace_memberships.filter(role__in=("admin", "member"))
+                selected = request.headers.get("X-Workspace-ID")
+                if selected:
+                    workspace_id = memberships.filter(workspace_id=selected).values_list("workspace_id", flat=True).first()
+                else:
+                    rows = list(memberships.values_list("workspace_id", flat=True)[:2])
+                    workspace_id = rows[0] if len(rows) == 1 else None
+            with billing_scope(workspace_id):
+                return self.get_response(request)
         if not getattr(request.user, "is_authenticated", False):
-            return self.get_response(request)
+            return JsonResponse({"error": "Authentication required."}, status=401)
 
-        membership = request.user.workspace_memberships.select_related(
-            "workspace"
-        ).first()
+        memberships = request.user.workspace_memberships.filter(role__in=("admin", "member"))
+        workspace_id = request.headers.get("X-Workspace-ID")
+        if workspace_id:
+            membership = memberships.filter(workspace_id=workspace_id).select_related("workspace").first()
+        else:
+            rows = list(memberships.select_related("workspace")[:2])
+            membership = rows[0] if len(rows) == 1 else None
         if not membership:
-            return self.get_response(request)
+            return JsonResponse({"error": "Select an authorized workspace before sending a metered message."}, status=400)
 
-        workspace = membership.workspace
-        tier = workspace.subscription_tier or "free"
-        limit = get_tier_limit(tier)
-        used = get_message_usage(workspace.id)
-
-        if used >= limit:
-            return JsonResponse(
-                {
-                    "error": "Payment Required",
-                    "message": (
-                        f"You have used {used}/{limit} messages this month on the "
-                        f"{tier} plan. Upgrade to continue."
-                    ),
-                    "usage": {"used": used, "limit": limit, "tier": tier},
-                },
-                status=402,
+        idempotency_key = request.headers.get("Idempotency-Key", "")
+        if not idempotency_key or len(idempotency_key) > 200:
+            return JsonResponse({"error": "A unique Idempotency-Key header is required."}, status=400)
+        try:
+            admission = admit_usage(
+                membership.workspace_id,
+                "messages",
+                event_key=f"message:{request.user.pk}:{idempotency_key}",
+                source="chat_api",
             )
-
-        response = self.get_response(request)
-        if 200 <= response.status_code < 300:
-            increment_message_usage(workspace.id)
-        return response
+        except QuotaExceeded as exc:
+            return JsonResponse({
+                "error": "Usage limit reached",
+                "metric": exc.metric,
+                "used": exc.used,
+                "limit": exc.limit,
+                "plan": plan_for_workspace(membership.workspace),
+            }, status=402)
+        except ValueError:
+            return JsonResponse({"error": "Idempotency key conflicts with a prior usage event."}, status=409)
+        if admission.duplicate:
+            return JsonResponse({"error": "This message request was already admitted; check the conversation before retrying."}, status=409)
+        with billing_scope(membership.workspace_id):
+            return self.get_response(request)

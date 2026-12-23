@@ -1,6 +1,6 @@
 # Capability Inventory
 
-Truthful status of product surfaces in the Multi-Agent Orchestration System as of Phase 00 verification.
+Capability inventory started during Phase 00. This snapshot predates the Phase 30 product-control, document-workflow, approval, replay, and release-gate work. Use `docs/productization/LAUNCH_DECISION.md` and its Phase 30 evidence for current launch readiness. Items below describe broad beta modules and must not be read as proof of a deployable customer journey.
 
 **Labels:** `WORKING` | `PARTIAL` | `STUB` | `BROKEN` | `UNVERIFIED`
 
@@ -14,8 +14,8 @@ Truthful status of product surfaces in the Multi-Agent Orchestration System as o
 
 **Cross-cutting facts**
 
-- No `Approval` or `EffectIntent` models exist anywhere in backend model modules.
-- Real pytest coverage is concentrated in `backend/agents/tests.py` and `backend/Multi_agents_cordination/tests.py`. Most other `tests.py` files are Django stubs (`# Create your tests here.`).
+- `Approval` and `EffectIntent` models now exist in `backend/orchestration_contracts/models.py`; local policy, approval, replay, and effect-diff tests exist. Their presence and local tests do not establish deployed safety or end-to-end readiness.
+- The initial inventory predates many test modules. Current local test evidence and explicitly unrun staging checks are recorded in `docs/productization/evidence/PHASE-30.md`.
 - Beta Sidebar modules (Coordination, Intelligence, MCP Tools, Data Pipelines, Plugins, Webhooks) are treated as **PARTIAL / UNVERIFIED** without E2E.
 - Duplicate / overlapping implementations exist in several areas (agents vs dedicated apps for webhooks, notifications, analytics, learning, plugins).
 

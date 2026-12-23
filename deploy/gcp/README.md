@@ -7,6 +7,7 @@
 | Frontend | Vercel |
 | API | Cloud Run (`multi-agent-api`) |
 | Celery worker | Cloud Run (`multi-agent-worker`) |
+| Celery beat | Cloud Run (`multi-agent-beat`) |
 | Postgres | Neon or Supabase |
 | Redis | Upstash (`rediss://`) |
 
@@ -30,6 +31,12 @@ No Cloud SQL, Memorystore, or VPC connector required.
 1. Deploy `frontend/` (Root Directory = `frontend`).
 2. Note the URL: `https://your-app.vercel.app` (set API env vars in step 4).
 
+#### Public route / 404 release check
+
+The Next.js application is `frontend/` (`frontend/src/app/page.tsx` owns `/`). In the Vercel project settings, set **Root Directory** to `frontend` (not the repository root or `frontend/frontend`), enable including root files, use the Next.js framework, `npm ci` for install and `npm run build` for build. Let Vercel choose the Next.js output directory. `frontend/vercel.json` records the framework and commands; it cannot set the Vercel project Root Directory.
+
+After saving the project setting, redeploy and verify the exact production domain and deployment preview return HTTP 200 for `/`, `/demo`, and `/documentation`, plus 200 for their referenced JS/CSS assets. Verify the demo API at `/workflow-builder/public-demo/invoice/` returns a truthful synthetic result or a non-success availability response. Do not mark the public gate passed from `next build` alone. The exact production domain is not committed in this repository; enter the Vercel domain in the Phase 23 evidence report before release.
+
 ---
 
 ## 2. Configure secrets locally
@@ -50,14 +57,27 @@ export GOOGLE_CLOUD_PROJECT=your-project-id
 bash deploy/gcp/deploy-cloudrun.sh
 ```
 
+The production script requires an interactive `DEPLOY PRODUCTION` confirmation. For CI, configure a protected production Cloud Build trigger with **approval required**, restricted submitter IAM and the production-only Secret Manager bindings. Do not run an unapproved direct build submit against production.
+
 This will:
 - Enable Cloud Run / Cloud Build / Artifact Registry / Secret Manager
 - Push secrets from `.env.cloudrun`
 - Build the backend image
 - Deploy **API** (`SERVICE_ROLE=web`, min=0, max=1, public HTTPS)
-- Deploy **worker** (`SERVICE_ROLE=worker`, min=0, max=1)
+- Run one migration Cloud Run Job before app rollout. Migrations must be additive and compatible with the old app revision.
+- Deploy API tagged `release-candidate` without direct traffic, then run `/health/ready/` against that exact revision.
+- Deploy **worker** (`SERVICE_ROLE=worker`, min=1, max=2, CPU always allocated) and **beat** (`SERVICE_ROLE=beat`, exactly one always-on instance).
+- Shift an existing API deployment to 5% canary only after readiness. The bootstrap revision gets 100% because there is no prior healthy revision.
 
-Defaults are lean (scale to zero). For fewer Celery delays, set worker `_WORKER_MIN_INSTANCES=1` in the submit substitutions.
+The canary stays at 5% after Cloud Build completes. Observe the error, queue and completion signals for at least 15 minutes, then use `promote-cloudrun-canary.sh` for an explicitly approved 100% promotion. `rollback-cloudrun.sh` routes back to a named prior revision. The API deploy enables the stateless synthetic document demo by default (`PUBLIC_DOCUMENT_DEMO_ENABLED=true`). Set this to `false` to disable it.
+
+The API can scale to zero. The worker and beat stay warm because a Redis pull queue does not wake a scale-to-zero worker; account for their idle cost. Staging uses separate `staging-*` secrets and named services:
+
+```bash
+bash deploy/gcp/deploy-staging.sh
+```
+
+Create the staging database, Redis, fake/sandbox provider keys, frontend domain, and `staging-*` Secret Manager values before running it. Staging and production must not share DB/Redis endpoints, signing keys, OAuth callbacks, or billing mode. The staging release check is readiness-only; separately run the document workflow, approval-deny, provider-failure and tenant-isolation smoke tests before production approval.
 
 ---
 
@@ -94,6 +114,7 @@ gcloud builds submit --config=deploy/gcp/cloudbuild.yaml
 
 ```bash
 curl https://YOUR-SERVICE.run.app/health/live/
+curl https://YOUR-SERVICE.run.app/health/ready/
 # Expect: {"alive": true, ...}
 ```
 
@@ -106,11 +127,33 @@ Open the Vercel app → login / chat.
 | Setting | Default in `cloudbuild.yaml` |
 |---------|------------------------------|
 | API min / max | 0 / 1 |
-| Worker min / max | 0 / 1 |
+| Worker min / max | 1 / 2 |
+| Beat min / max | 1 / 1 |
 | Memory / CPU | 2Gi / 2 |
 
 Idle cost is mostly Neon/Supabase/Upstash free tiers + tiny Cloud Run usage.  
-Set worker `min=1` if background jobs must not wait for a cold start (~+$25–55/mo).
+One always-on worker and beat improve pull-queue continuity but incur idle CPU/memory charges. Measure provider prices for the selected region; the earlier $25–55/month estimate is not a verified current quote.
+
+## Backup, restore and rollback
+
+Follow [the deployment and SRE operating model](../../docs/productization/deployment-sre.md) for environment isolation, proposed SLO/RPO/RTO, retention, cost drivers and incident actions. Provision private, retention-protected, environment-specific backup buckets before use.
+
+```bash
+# Authorized operator only; export DATABASE_URL from Secret Manager without echoing it.
+BACKUP_ENVIRONMENT=staging BACKUP_BUCKET=gs://YOUR_PRIVATE_BUCKET bash deploy/gcp/backup-managed-postgres.sh
+
+# Restore only to a fresh isolated staging database; set the target DATABASE_URL,
+# BACKUP_BUCKET, BACKUP_OBJECT, BACKUP_ENVIRONMENT=staging and exact confirmation.
+bash deploy/gcp/restore-drill-postgres.sh
+
+# Production promotion requires an observation window and an interactive approval.
+CLOUD_RUN_SERVICE=multi-agent-api bash deploy/gcp/promote-cloudrun-canary.sh
+
+# Select and verify a previously healthy revision before this asks for confirmation.
+CLOUD_RUN_SERVICE=multi-agent-api ROLLBACK_REVISION=multi-agent-api-REVISION bash deploy/gcp/rollback-cloudrun.sh
+```
+
+The scripts are not evidence of a completed backup or restore. Record the selected object/checksum, restore elapsed time, row/sentinel checks, provider PITR drill and cleanup in the phase report.
 
 ---
 

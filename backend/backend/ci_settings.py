@@ -1,6 +1,19 @@
 """Fast, isolated settings for automated checks."""
 
+from django.apps import apps
+from django.db.models.signals import post_migrate
+
 from .settings import *
+
+
+def _seed_test_audit_chain_head(sender, **kwargs):
+    # The isolated CI profile disables legacy migrations; preserve the same
+    # singleton invariant that authentication.0007 seeds in deployed databases.
+    head = apps.get_model("authentication", "AuditChainHead")
+    head.objects.get_or_create(pk=1)
+
+
+post_migrate.connect(_seed_test_audit_chain_head, dispatch_uid="ci_seed_audit_chain_head")
 
 DATABASES = {
     "default": {
@@ -51,5 +64,6 @@ MIGRATION_MODULES = {
         "feedback",
         "billing",
         "orchestration_contracts",
+        "public_api",
     )
 }

@@ -4,9 +4,16 @@ from celery import shared_task
 from django.utils import timezone
 
 from .models import Task, TaskStatus
-from .services.agent_coordinator import AgentCoordinator
 
 logger = logging.getLogger(__name__)
+
+
+@shared_task(name="agents.dispatch_pending_tasks", ignore_result=True)
+def dispatch_pending_agent_tasks() -> int:
+    """Periodic durable round-robin scheduler for workspace task queues."""
+    from .task_scheduling import dispatch_pending_tasks
+
+    return dispatch_pending_tasks()
 
 
 @shared_task(name="agents.execute_task", ignore_result=True)
@@ -29,6 +36,10 @@ def execute_agent_task(task_id: str) -> None:
         return
 
     try:
+        # Keep Django URL imports and the durable dispatcher independent of
+        # optional media dependencies; only execution workers need this stack.
+        from .services.agent_coordinator import AgentCoordinator
+
         AgentCoordinator(task.session).execute_task(task)
     except Exception as exc:
         logger.exception("Background execution failed for task %s", task_id)

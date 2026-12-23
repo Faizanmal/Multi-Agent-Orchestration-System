@@ -68,6 +68,7 @@ interface Task {
   description: string
   status: UiStatus
   errorMessage?: string
+  effectReconciliationRequired: boolean
   priority: UiPriority
   category: UiCategory
   assignee?: string
@@ -183,6 +184,7 @@ function mapApiTaskToUi(raw: ApiTask & Record<string, unknown>): Task {
     description: raw.description || '',
     status: mapApiStatusToUi(String(raw.status)),
     errorMessage: typeof outputData.error === 'string' ? outputData.error : undefined,
+    effectReconciliationRequired: raw.effect_reconciliation_required === true,
     priority: mapApiPriorityToUi(raw.priority),
     category,
     assignee,
@@ -412,6 +414,10 @@ const AdvancedTaskManager: React.FC = () => {
         return
       }
       if (task.status === 'failed' || task.status === 'cancelled') {
+        if (task.effectReconciliationRequired) {
+          setError('An operator must reconcile recorded effects before this task can be retried.')
+          return
+        }
         await updateTask(task.id, { status: 'pending' })
       }
       const result = await executeTask(task.id)
@@ -522,13 +528,19 @@ const AdvancedTaskManager: React.FC = () => {
               )}
             </div>
           )}
+
+          {task.effectReconciliationRequired && (
+            <p role="alert" className="text-sm font-medium text-amber-800">
+              Worker stopped during execution. Check the effect ledger before retrying; this task may have produced an external effect.
+            </p>
+          )}
           
           <div className="flex space-x-2">
             {task.status !== 'completed' && (
               <Button 
                 size="sm" 
                 variant="outline"
-                disabled={activeTaskActionId !== null || (task.status !== 'in-progress' && !task.assignedAgentId)}
+                disabled={activeTaskActionId !== null || (task.status !== 'in-progress' && !task.assignedAgentId) || (task.effectReconciliationRequired && task.status !== 'in-progress')}
                 onClick={() => void handleTaskAction(task)}
               >
                 {activeTaskActionId === task.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}

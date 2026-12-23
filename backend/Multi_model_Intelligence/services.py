@@ -4,8 +4,10 @@ Supports dynamic model switching and orchestration across Groq, OpenAI, and Anth
 """
 
 import logging
+import json
 import os
 import time
+import uuid
 from enum import Enum
 from typing import Any
 
@@ -454,8 +456,26 @@ class MultiModelOrchestrator:
 
         # Try each model for this provider
         for model in available_models:
+            reservation_key = None
             try:
                 logger.info(f"Trying {provider.value}/{model}")
+
+                from billing.context import current_billing_scope
+                from billing.usage import QuotaExceeded, reserve_ai_tokens
+
+                workspace_id, run_id = current_billing_scope()
+                if workspace_id and stream:
+                    raise RuntimeError("Streaming is disabled for metered workspaces until provider usage can be settled reliably.")
+                if workspace_id:
+                    reservation_key = str(uuid.uuid4())
+                    reserve_ai_tokens(
+                        workspace_id,
+                        reservation_key,
+                        int(kwargs.get("max_tokens", 2048))
+                        + len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
+                        + 1024,
+                        run_id=run_id,
+                    )
 
                 if provider == ModelProvider.NVIDIA:
                     result = self._nvidia_completion(messages, model, stream, **kwargs)
@@ -472,10 +492,29 @@ class MultiModelOrchestrator:
                 else:
                     raise ValueError(f"Unsupported provider: {provider}")
 
+                if reservation_key:
+                    total_tokens = int((result.get("usage") or {}).get("total_tokens") or 0)
+                    if total_tokens <= 0:
+                        raise RuntimeError("Provider response omitted usage required for billing.")
+                    from billing.usage import settle_ai_tokens
+
+                    settle_ai_tokens(reservation_key, total_tokens, provider=provider.value, tool=model)
+
                 logger.info(f"Successfully executed {provider.value}/{model}")
                 return result
 
             except Exception as e:  # noqa: BLE001
+                if reservation_key:
+                    try:
+                        from billing.usage import release_ai_reservation
+
+                        release_ai_reservation(reservation_key)
+                    except Exception:  # noqa: BLE001
+                        logger.error("Could not release provider usage reservation")
+                from billing.usage import QuotaExceeded
+
+                if isinstance(e, QuotaExceeded):
+                    raise
                 logger.warning(f"Model {provider.value}/{model} failed: {e}")
                 continue
 

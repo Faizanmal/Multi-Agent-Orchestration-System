@@ -8,13 +8,15 @@ import {
 } from "./navigation";
 
 describe("information architecture navigation", () => {
-  it("exposes exactly three primary tasks", () => {
+  it("exposes the primary workflow, document, run, and approval tasks", () => {
     expect(PRIMARY_NAV.map((i) => i.title)).toEqual([
+      "Document intake",
       "Workflows",
       "Runs",
       "Approvals",
     ]);
     expect(PRIMARY_NAV.map((i) => i.href)).toEqual([
+      "/documents",
       "/workflows",
       "/runs",
       "/approvals",

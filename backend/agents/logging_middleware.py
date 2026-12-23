@@ -22,9 +22,8 @@ class RequestLoggingMiddleware(MiddlewareMixin):
         """Log incoming request"""
         request._start_time = time.time()
 
-        # Log request details
-        logger.info(f"Request: {request.method} {request.path}")
-        logger.debug(f"Headers: {dict(request.headers)}")
+        # Never log headers, query values, bodies or raw paths: these can carry
+        # credentials and customer identifiers.
 
     def process_response(self, request, response):
         """Log outgoing response"""
@@ -33,8 +32,12 @@ class RequestLoggingMiddleware(MiddlewareMixin):
 
             # Log response details
             logger.info(
-                f"Response: {request.method} {request.path} "
-                f"[{response.status_code}] {duration:.3f}s"
+                "http_request method=%s route=%s status=%s duration_ms=%.2f correlation_id=%s",
+                request.method,
+                _route_template(request),
+                response.status_code,
+                duration * 1000,
+                getattr(request, "request_id", "unknown"),
             )
 
             # Add response time header
@@ -44,7 +47,11 @@ class RequestLoggingMiddleware(MiddlewareMixin):
 
     def process_exception(self, request, exception):
         """Log exceptions"""
-        logger.error(f"Exception: {request.method} {request.path} - {exception!s}")
+        logger.error(
+            "http_exception method=%s route=%s exception_type=%s correlation_id=%s",
+            request.method, _route_template(request), type(exception).__name__,
+            getattr(request, "request_id", "unknown"),
+        )
 
 
 class APIMetricsMiddleware(MiddlewareMixin):
@@ -64,15 +71,11 @@ class APIMetricsMiddleware(MiddlewareMixin):
             # Store metrics (can be sent to monitoring system)
             metrics = {
                 "method": request.method,
-                "path": request.path,
                 "status_code": response.status_code,
                 "duration_ms": round(duration * 1000, 2),
                 "timestamp": datetime.now(UTC).isoformat(),
-                "user": (
-                    request.user.username
-                    if request.user.is_authenticated
-                    else "anonymous"
-                ),
+                "route": _route_template(request),
+                "correlation_id": getattr(request, "request_id", "unknown"),
             }
 
             # Log slow requests
@@ -94,12 +97,9 @@ class ErrorTrackingMiddleware(MiddlewareMixin):
         """Track exceptions"""
         error_data = {
             "type": type(exception).__name__,
-            "message": str(exception),
-            "path": request.path,
+            "route": _route_template(request),
             "method": request.method,
-            "user": (
-                request.user.username if request.user.is_authenticated else "anonymous"
-            ),
+            "correlation_id": getattr(request, "request_id", "unknown"),
             "timestamp": datetime.now(UTC).isoformat(),
         }
 
@@ -119,16 +119,20 @@ class CORSDebugMiddleware(MiddlewareMixin):
     def process_request(self, request):
         """Log CORS-related headers"""
         if settings.DEBUG:
-            origin = request.headers.get("Origin")
-            if origin:
-                logger.debug(f"CORS Request - Origin: {origin}, Path: {request.path}")
+            # Origin may identify a customer domain; avoid logging it.
+            logger.debug("cors_request route=%s", _route_template(request))
 
     def process_response(self, request, response):
         """Log CORS response headers"""
         if settings.DEBUG:
             cors_headers = {
-                k: v for k, v in response.items() if k.startswith("Access-Control-")
+                k for k in response if k.startswith("Access-Control-")
             }
             if cors_headers:
-                logger.debug(f"CORS Response Headers: {cors_headers}")
+                logger.debug("cors_response route=%s headers=%s", _route_template(request), sorted(cors_headers))
         return response
+
+
+def _route_template(request):
+    match = getattr(request, "resolver_match", None)
+    return getattr(match, "route", None) or "unmatched"

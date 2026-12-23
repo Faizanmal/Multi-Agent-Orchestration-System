@@ -124,7 +124,9 @@ class DataSourceDetailView(generics.RetrieveUpdateDestroyAPIView):
 def _test_data_source_connection(data_source):
     """Attempt a real connection based on DataSource type/config."""
     import time
+    from pathlib import Path
 
+    from django.conf import settings
     from django.utils import timezone
 
     config = data_source.connection_config or {}
@@ -134,63 +136,30 @@ def _test_data_source_connection(data_source):
     try:
         if source_type == "database":
             db_type = data_source.database_type or config.get("database_type", "")
-            host = config.get("host", "localhost")
-            port = config.get("port")
             database = config.get("database") or config.get("name") or config.get("db")
-            user = config.get("user") or config.get("username")
-            password = config.get("password", "")
 
             if db_type == "sqlite":
                 import sqlite3
 
+                from security.paths import normalize_scoped_path
+
                 path = config.get("path") or database
                 if not path:
                     raise ValueError("SQLite path is required in connection_config")
-                conn = sqlite3.connect(path, timeout=5)
+                tenant_root = (
+                    Path(settings.MEDIA_ROOT) / "tenants" / str(data_source.user_id)
+                )
+                resolved_path = normalize_scoped_path(path, tenant_root)
+                conn = sqlite3.connect(resolved_path, timeout=5)
                 conn.execute("SELECT 1")
                 conn.close()
-            elif db_type == "postgresql":
-                import psycopg2
-
-                conn = psycopg2.connect(
-                    host=host,
-                    port=port or 5432,
-                    dbname=database,
-                    user=user,
-                    password=password,
-                    connect_timeout=5,
-                )
-                conn.close()
-            elif db_type == "mysql":
-                import MySQLdb
-
-                conn = MySQLdb.connect(
-                    host=host,
-                    port=int(port or 3306),
-                    db=database,
-                    user=user,
-                    passwd=password,
-                    connect_timeout=5,
-                )
-                conn.close()
-            elif db_type == "redis":
-                import redis
-
-                client = redis.Redis(
-                    host=host,
-                    port=int(port or 6379),
-                    password=password or None,
-                    db=int(config.get("db", 0)),
-                    socket_connect_timeout=5,
-                )
-                client.ping()
-            elif db_type == "mongodb":
-                from pymongo import MongoClient
-
-                uri = config.get("uri") or f"mongodb://{host}:{port or 27017}"
-                client = MongoClient(uri, serverSelectionTimeoutMS=5000)
-                client.admin.command("ping")
-                client.close()
+            elif (
+                db_type == "postgresql"
+                or db_type == "mysql"
+                or db_type == "redis"
+                or db_type == "mongodb"
+            ):
+                raise ValueError("Remote database probes are disabled by egress policy")
             else:
                 raise ValueError(
                     f"Unsupported database_type '{db_type}'. "
@@ -198,39 +167,32 @@ def _test_data_source_connection(data_source):
                 )
 
         elif source_type == "api":
-            import urllib.request
+            from security.egress import safe_fetch
 
             url = config.get("url") or config.get("endpoint") or config.get("base_url")
             if not url:
                 raise ValueError("API url/endpoint is required in connection_config")
-            method = (config.get("method") or "GET").upper()
-            headers = config.get("headers") or {}
-            req = urllib.request.Request(url, method=method, headers=headers)
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                if resp.status >= 400:
-                    raise ValueError(f"HTTP {resp.status} from {url}")
+            status_code, _, _, _ = safe_fetch(
+                url, method="HEAD", max_bytes=64_000, timeout=5
+            )
+            if status_code >= 400:
+                raise ValueError("API endpoint returned an unsuccessful response")
 
         elif source_type == "file":
-            import os
+            from security.paths import normalize_scoped_path
 
             path = (
                 config.get("path") or config.get("file_path") or config.get("directory")
             )
             if not path:
                 raise ValueError("File path is required in connection_config")
-            if not os.path.exists(path):
-                raise FileNotFoundError(f"Path does not exist: {path}")
+            tenant_root = (
+                Path(settings.MEDIA_ROOT) / "tenants" / str(data_source.user_id)
+            )
+            normalize_scoped_path(path, tenant_root)
 
         elif source_type in ("ftp",):
-            import ftplib
-
-            host = config.get("host")
-            if not host:
-                raise ValueError("FTP host is required in connection_config")
-            ftp = ftplib.FTP()
-            ftp.connect(host, int(config.get("port") or 21), timeout=10)
-            ftp.login(config.get("user") or "anonymous", config.get("password") or "")
-            ftp.quit()
+            raise ValueError("FTP is disabled; it does not satisfy HTTPS egress policy")
 
         elif source_type in ("webhook", "stream", "cloud_storage", "email"):
             # Validate required config keys exist; full live probes need credentials
@@ -245,17 +207,9 @@ def _test_data_source_connection(data_source):
                 raise ValueError(f"Missing required config keys: {', '.join(missing)}")
             # Soft probe for webhook/stream URL when present
             if source_type in ("webhook", "stream") and config.get("url"):
-                import urllib.request
+                from security.egress import safe_fetch
 
-                req = urllib.request.Request(config["url"], method="HEAD")
-                try:
-                    urllib.request.urlopen(req, timeout=10)
-                except Exception as probe_err:  # noqa: BLE001
-                    # HEAD may be rejected; try GET
-                    try:
-                        urllib.request.urlopen(config["url"], timeout=10)
-                    except Exception:  # noqa: BLE001
-                        raise probe_err from None
+                safe_fetch(config["url"], method="HEAD", max_bytes=64_000, timeout=5)
         else:
             raise ValueError(f"Unsupported source_type '{source_type}'")
 
@@ -278,7 +232,7 @@ def _test_data_source_connection(data_source):
             "connection_time": round(elapsed_ms, 2),
             "message": "Connection successful",
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         elapsed_ms = (time.perf_counter() - started) * 1000
         data_source.status = "error"
         data_source.last_test_at = timezone.now()
@@ -296,7 +250,7 @@ def _test_data_source_connection(data_source):
         return {
             "success": False,
             "connection_time": round(elapsed_ms, 2),
-            "error": str(exc),
+            "error": "Connection denied or failed by egress policy.",
         }
 
 

@@ -53,7 +53,8 @@ case "${ROLE}" in
     ;;
   worker)
     start_cloud_run_probe
-    exec celery -A backend worker -l info --concurrency="${CELERY_WORKERS:-2}"
+    exec celery -A backend worker -l info --concurrency="${CELERY_WORKERS:-2}" \
+      --queues="${CELERY_TASK_DEFAULT_QUEUE:-celery},agents_ws_0,agents_ws_1,agents_ws_2,agents_ws_3,agents_ws_4,agents_ws_5,agents_ws_6,agents_ws_7"
     ;;
   beat)
     start_cloud_run_probe

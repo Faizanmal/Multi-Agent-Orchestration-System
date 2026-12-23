@@ -8,9 +8,7 @@ services:
     environment:
       POSTGRES_DB: multi_agent_db
       POSTGRES_USER: multi_agent_user
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set a strong DB_PASSWORD in the deployment environment}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -25,13 +23,13 @@ services:
   redis:
     image: redis:7-alpine
     container_name: multi_agent_redis
-    ports:
-      - "6379:6379"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set a strong REDIS_PASSWORD in the deployment environment}
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-changeme}
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?Set a strong REDIS_PASSWORD in the deployment environment}
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -46,13 +44,17 @@ services:
     container_name: multi_agent_backend
     environment:
       - DEBUG=False
-      - SECRET_KEY=${SECRET_KEY:-django-insecure-change-in-production}
-      - DATABASE_URL=postgresql://multi_agent_user:${DB_PASSWORD:-changeme}@postgres:5432/multi_agent_db
-      - REDIS_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
-      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/1
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in the deployment environment}
+      - DATABASE_URL=postgresql://multi_agent_user:${DB_PASSWORD:?Set DB_PASSWORD}@postgres:5432/multi_agent_db
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/1
       - GROQ_API_KEY=${GROQ_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - ALLOWED_HOSTS=localhost,127.0.0.1,backend
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:?Set explicit ALLOWED_HOSTS}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:?Set explicit HTTPS CORS_ALLOWED_ORIGINS}
+      - CSRF_TRUSTED_ORIGINS=${CSRF_TRUSTED_ORIGINS:?Set explicit HTTPS CSRF_TRUSTED_ORIGINS}
+      - SECURE_SSL_REDIRECT=True
+      - RUN_MIGRATIONS=false
     ports:
       - "8000:8000"
     depends_on:
@@ -61,15 +63,11 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ./backend:/app
       - static_volume:/app/staticfiles
       - media_volume:/app/media
-    command: >
-      sh -c "python manage.py migrate &&
-             python manage.py collectstatic --noinput &&
-             gunicorn backend.wsgi:application --bind 0.0.0.0:8000 --workers 4 --timeout 120"
+    command: ["web"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health/"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/live/"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -85,18 +83,17 @@ services:
     container_name: multi_agent_celery_worker
     environment:
       - DEBUG=False
-      - SECRET_KEY=${SECRET_KEY:-django-insecure-change-in-production}
-      - DATABASE_URL=postgresql://multi_agent_user:${DB_PASSWORD:-changeme}@postgres:5432/multi_agent_db
-      - REDIS_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
-      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/1
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in the deployment environment}
+      - DATABASE_URL=postgresql://multi_agent_user:${DB_PASSWORD:?Set DB_PASSWORD}@postgres:5432/multi_agent_db
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/1
+      - RUN_MIGRATIONS=false
       - GROQ_API_KEY=${GROQ_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
     depends_on:
       - postgres
       - redis
-    volumes:
-      - ./backend:/app
-    command: celery -A backend worker -l info --concurrency=4
+    command: ["worker"]
     networks:
       - multi_agent_network
   
@@ -108,16 +105,15 @@ services:
     container_name: multi_agent_celery_beat
     environment:
       - DEBUG=False
-      - SECRET_KEY=${SECRET_KEY:-django-insecure-change-in-production}
-      - DATABASE_URL=postgresql://multi_agent_user:${DB_PASSWORD:-changeme}@postgres:5432/multi_agent_db
-      - REDIS_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
-      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/1
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in the deployment environment}
+      - DATABASE_URL=postgresql://multi_agent_user:${DB_PASSWORD:?Set DB_PASSWORD}@postgres:5432/multi_agent_db
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/0
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379/1
+      - RUN_MIGRATIONS=false
     depends_on:
       - postgres
       - redis
-    volumes:
-      - ./backend:/app
-    command: celery -A backend beat -l info
+    command: ["beat"]
     networks:
       - multi_agent_network
   

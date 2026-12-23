@@ -97,14 +97,14 @@ jobs:
       run: |
         cd backend
         pip install safety bandit
-        safety check || true
+        safety check
         bandit -r . -x ./tests
 
     - name: Dependency audit (pip)
       run: |
         cd backend
         pip install pip-audit
-        pip-audit -r requirements.txt || true
+        pip-audit -r requirements.txt
   
   # Frontend Testing
   test-frontend:

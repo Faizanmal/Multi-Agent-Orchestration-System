@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { jwtDecode } from 'jwt-decode';
 import {
   Settings,
@@ -14,13 +15,8 @@ import {
   Globe,
   CreditCard,
   Building2,
-  Eye,
-  EyeOff,
   Save,
-  Trash2,
   Plus,
-  Copy,
-  Check,
   Moon,
   Sun,
   Monitor,
@@ -35,29 +31,9 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Separator } from '@/components/ui/separator';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
 import { Session, useAuth } from '@/contexts/AuthContext';
 import apiClient from '@/lib/api';
-
-type ApiKeyRecord = {
-  id: string;
-  name: string;
-  key: string;
-  created_at: string;
-  last_used?: string | null;
-  is_active?: boolean;
-};
 
 type BillingStatus = {
   plan: string;
@@ -69,22 +45,6 @@ type BillingStatus = {
     percentage: number;
   };
 };
-
-function normalizeApiKeys(payload: unknown): ApiKeyRecord[] {
-  if (!payload) return [];
-  if (Array.isArray(payload)) return payload as ApiKeyRecord[];
-  if (typeof payload === 'object') {
-    const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.api_keys)) return obj.api_keys as ApiKeyRecord[];
-    if (Array.isArray(obj.results)) return obj.results as ApiKeyRecord[];
-  }
-  return [];
-}
-
-function maskKey(key: string): string {
-  if (!key || key.length < 12) return key || '••••';
-  return `${key.slice(0, 7)}...${key.slice(-4)}`;
-}
 
 function formatDate(value?: string | null): string {
   if (!value) return 'Never';
@@ -100,8 +60,6 @@ export default function SettingsPage() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState('profile');
   const [theme, setTheme] = useState('system');
-  const [showKey, setShowKey] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
@@ -120,13 +78,6 @@ export default function SettingsPage() {
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
 
-  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
-  const [apiKeysLoading, setApiKeysLoading] = useState(false);
-  const [apiKeysError, setApiKeysError] = useState<string | null>(null);
-  const [creatingKey, setCreatingKey] = useState(false);
-  const [newKeyName, setNewKeyName] = useState('');
-  const [showCreateKey, setShowCreateKey] = useState(false);
-  const [newlyCreatedKey, setNewlyCreatedKey] = useState<string | null>(null);
 
   const [billing, setBilling] = useState<BillingStatus | null>(null);
   const [billingLoading, setBillingLoading] = useState(false);
@@ -167,25 +118,11 @@ export default function SettingsPage() {
     });
   };
 
-  const loadApiKeys = useCallback(async () => {
-    setApiKeysLoading(true);
-    setApiKeysError(null);
-    try {
-      const data = await apiClient.getAPIKeys();
-      setApiKeys(normalizeApiKeys(data));
-    } catch {
-      setApiKeysError('Could not load API keys.');
-      setApiKeys([]);
-    } finally {
-      setApiKeysLoading(false);
-    }
-  }, []);
-
   const loadBilling = useCallback(async () => {
       setBillingLoading(true);
       try {
         const base = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
-        const token = accessToken || (typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null);
+        const token = accessToken;
         const res = await fetch(`${base}/api/billing/status/`, {
           headers: {
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -216,9 +153,6 @@ export default function SettingsPage() {
     }, [accessToken, user]);
 
   useEffect(() => {
-    if (activeTab === 'api-keys') {
-      setTimeout(() => { loadApiKeys(); }, 0)
-    }
     if (activeTab === 'billing') {
       setTimeout(() => {
           loadBilling();
@@ -240,7 +174,7 @@ export default function SettingsPage() {
       }, 0);
       return () => { cancelled = true; window.clearTimeout(timer); };
     }
-  }, [activeTab, loadApiKeys, loadBilling]);
+  }, [activeTab, loadBilling]);
 
   useEffect(() => {
     if (activeTab !== 'security') return;
@@ -303,12 +237,6 @@ export default function SettingsPage() {
     .slice(0, 2)
     .toUpperCase() || 'U';
 
-  const copyToClipboard = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(id);
-    setTimeout(() => setCopied(null), 2000);
-  };
-
   const handleSaveProfile = async () => {
     setSaving(true);
     setSaveMessage(null);
@@ -322,31 +250,6 @@ export default function SettingsPage() {
       setSaveMessage('Could not update profile.');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleCreateKey = async () => {
-    const name = newKeyName.trim() || 'API Key';
-    setCreatingKey(true);
-    try {
-      const created = await apiClient.createAPIKey(name);
-      setNewlyCreatedKey(created.key);
-      setNewKeyName('');
-      setShowCreateKey(false);
-      await loadApiKeys();
-    } catch {
-      setApiKeysError('Could not create API key.');
-    } finally {
-      setCreatingKey(false);
-    }
-  };
-
-  const handleDeleteKey = async (keyId: string) => {
-    try {
-      await apiClient.deleteAPIKey(keyId);
-      setApiKeys((prev) => prev.filter((k) => k.id !== keyId));
-    } catch {
-      setApiKeysError('Could not delete API key.');
     }
   };
 
@@ -640,121 +543,15 @@ export default function SettingsPage() {
                 className="space-y-6"
               >
                 <Card>
-                  <CardHeader className="flex flex-row items-center justify-between">
-                    <div>
-                      <CardTitle>API Keys</CardTitle>
-                      <CardDescription>Manage your API keys for authentication</CardDescription>
-                    </div>
-                    <Button className="gap-2" onClick={() => setShowCreateKey((v) => !v)}>
-                      <Plus className="h-4 w-4" />
-                      Create Key
-                    </Button>
+                  <CardHeader>
+                    <CardTitle>Workspace developer keys</CardTitle>
+                    <CardDescription>API credentials are scoped to a workspace, capabilities, and an explicit workflow allowlist.</CardDescription>
                   </CardHeader>
-                  <CardContent>
-                    {showCreateKey && (
-                      <div className="flex flex-col sm:flex-row gap-3 mb-6 p-4 rounded-xl border">
-                        <Input
-                          placeholder="Key name"
-                          value={newKeyName}
-                          onChange={(e) => setNewKeyName(e.target.value)}
-                        />
-                        <Button onClick={handleCreateKey} disabled={creatingKey}>
-                          {creatingKey ? 'Creating...' : 'Create'}
-                        </Button>
-                      </div>
-                    )}
-                    {newlyCreatedKey && (
-                      <div className="mb-4 p-3 rounded-lg bg-muted/50 text-sm">
-                        <p className="font-medium mb-1">New key created — copy it now:</p>
-                        <code className="font-mono break-all">{newlyCreatedKey}</code>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="ml-2"
-                          onClick={() => copyToClipboard('new', newlyCreatedKey)}
-                        >
-                          {copied === 'new' ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
-                        </Button>
-                      </div>
-                    )}
-                    {apiKeysError && (
-                      <p className="text-sm text-destructive mb-4">{apiKeysError}</p>
-                    )}
-                    {apiKeysLoading ? (
-                      <p className="text-sm text-muted-foreground">Loading API keys...</p>
-                    ) : apiKeys.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">No API keys yet. Create one to get started.</p>
-                    ) : (
-                      <div className="space-y-4">
-                        {apiKeys.map((key) => {
-                          const status = key.is_active === false ? 'inactive' : 'active';
-                          return (
-                            <div key={key.id} className="flex items-center gap-4 p-4 rounded-xl bg-muted/50">
-                              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10">
-                                <Key className="h-5 w-5 text-primary" />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <div className="font-medium flex items-center gap-2">
-                                  {key.name}
-                                  <Badge variant={status === 'active' ? 'default' : 'secondary'}>
-                                    {status}
-                                  </Badge>
-                                </div>
-                                <div className="flex items-center gap-2 mt-1">
-                                  <code className="text-sm text-muted-foreground font-mono">
-                                    {showKey === key.id ? key.key : maskKey(key.key)}
-                                  </code>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-6 w-6"
-                                    onClick={() => setShowKey(showKey === key.id ? null : key.id)}
-                                  >
-                                    {showKey === key.id ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                                  </Button>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-6 w-6"
-                                    onClick={() => copyToClipboard(key.id, key.key)}
-                                  >
-                                    {copied === key.id ? <Check className="h-3 w-3 text-green-500" /> : <Copy className="h-3 w-3" />}
-                                  </Button>
-                                </div>
-                              </div>
-                              <div className="hidden sm:block text-right text-sm text-muted-foreground">
-                                <p>Created {formatDate(key.created_at)}</p>
-                                <p>Last used {formatDate(key.last_used)}</p>
-                              </div>
-                              <AlertDialog>
-                                <AlertDialogTrigger asChild>
-                                  <Button variant="ghost" size="icon" className="text-destructive">
-                                    <Trash2 className="h-4 w-4" />
-                                  </Button>
-                                </AlertDialogTrigger>
-                                <AlertDialogContent>
-                                  <AlertDialogHeader>
-                                    <AlertDialogTitle>Delete API Key?</AlertDialogTitle>
-                                    <AlertDialogDescription>
-                                      This action cannot be undone. Any applications using this key will lose access.
-                                    </AlertDialogDescription>
-                                  </AlertDialogHeader>
-                                  <AlertDialogFooter>
-                                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                    <AlertDialogAction
-                                      className="bg-destructive text-destructive-foreground"
-                                      onClick={() => handleDeleteKey(key.id)}
-                                    >
-                                      Delete
-                                    </AlertDialogAction>
-                                  </AlertDialogFooter>
-                                </AlertDialogContent>
-                              </AlertDialog>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                  <CardContent className="space-y-3">
+                    <p className="text-sm text-muted-foreground">The legacy account-wide key screen has been retired because it exposed reusable raw credentials. Create, rotate, or revoke scoped keys from the workspace developer-key API. A newly created key is shown only once.</p>
+                    <Button asChild variant="outline">
+                      <Link href="/documentation#api-webhooks">Open API quickstart</Link>
+                    </Button>
                   </CardContent>
                 </Card>
               </motion.div>

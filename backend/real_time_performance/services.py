@@ -38,7 +38,7 @@ class RedisCacheService:
             redis_url = getattr(
                 settings,
                 "REDIS_URL",
-                os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+                os.getenv("REDIS_URL", "redis://127.0.0.1:6382/0"),
             )
 
             self.client = redis.from_url(

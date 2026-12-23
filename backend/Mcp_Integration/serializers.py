@@ -14,6 +14,23 @@ from .models import (
 class MCPToolSerializer(serializers.ModelSerializer):
     """Serializer for MCP tools."""
 
+    risk_level = serializers.SerializerMethodField()
+    required_permissions = serializers.SerializerMethodField()
+    trust_boundary = serializers.SerializerMethodField()
+
+    def get_risk_level(self, obj):
+        if obj.name == "file_system":
+            return "critical_disabled"
+        if obj.name in {"database", "email", "calendar"}:
+            return "high"
+        return "low"
+
+    def get_required_permissions(self, obj):
+        return list(obj.capabilities or [])
+
+    def get_trust_boundary(self, obj):
+        return "built_in_allowlist"
+
     class Meta:
         model = MCPTool
         fields = [  # noqa: RUF012
@@ -25,6 +42,9 @@ class MCPToolSerializer(serializers.ModelSerializer):
             "parameters_schema",
             "capabilities",
             "requirements",
+            "risk_level",
+            "required_permissions",
+            "trust_boundary",
             "is_active",
             "is_public",
             "is_system_tool",

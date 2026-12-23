@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getAccessToken } from '@/lib/access-token';
 import { toast } from './use-toast';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
 interface WebSocketMessage {
   type: string;
@@ -84,15 +87,30 @@ export function useWebSocket({
 
     clearTimers();
     setConnectionStatus('connecting');
-    try {
-      const socketUrl = new URL(target);
-      let token: string | null = null;
+    void (async () => {
       try {
-        token = window.localStorage.getItem('access_token') || window.localStorage.getItem('token');
+      const socketUrl = new URL(target);
+      const token = getAccessToken();
+      if (!token) throw new Error('Sign in again to start a real-time connection.');
+      const ticketResponse = await fetch(`${API_BASE}/api/auth/websocket-ticket/`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({}),
+      });
+      if (!ticketResponse.ok) throw new Error('Could not authorize a real-time connection.');
+      const ticketBody = await ticketResponse.json() as { ticket?: string };
+      if (!ticketBody.ticket) throw new Error('The real-time authorization ticket was missing.');
+      if (!mountedRef.current || manuallyClosedRef.current) return;
+      socketUrl.searchParams.delete('token');
+      socketUrl.searchParams.set('ticket', ticketBody.ticket);
+      let workspaceId: string | null = null;
+      try {
+        workspaceId = window.localStorage.getItem('ia_workspace_hint_v1');
       } catch {
-        // Cookie-authenticated websocket deployments can still connect when storage is unavailable.
+        // The server permits a connection only if the user has one unambiguous workspace.
       }
-      if (token) socketUrl.searchParams.set('token', token);
+      if (workspaceId) socketUrl.searchParams.set('workspace_id', workspaceId);
 
       const socket = new WebSocket(socketUrl.toString());
       socketRef.current = socket;
@@ -154,11 +172,12 @@ export function useWebSocket({
         const delay = Math.min(1_000 * 1.5 ** reconnectAttemptsRef.current, 20_000);
         reconnectTimerRef.current = setTimeout(() => connectRef.current(), delay);
       };
-    } catch (error) {
-      setConnectionStatus('error');
-      callbacksRef.current.onError?.(new Event('error'));
-      console.warn('Unable to initialize chat WebSocket:', error);
-    }
+      } catch (error) {
+        setConnectionStatus('error');
+        callbacksRef.current.onError?.(new Event('error'));
+        console.warn('Unable to initialize chat WebSocket:', error);
+      }
+    })();
   }, [clearTimers, url]);
 
   useEffect(() => {
@@ -185,7 +204,10 @@ export function useWebSocket({
   const sendMessage = useCallback((message: Record<string, unknown>) => {
     const socket = socketRef.current;
     if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(message));
+      const payload = message.type === 'chat_message' && !message.idempotency_key
+        ? { ...message, idempotency_key: crypto.randomUUID() }
+        : message;
+      socket.send(JSON.stringify(payload));
       return;
     }
     toast({

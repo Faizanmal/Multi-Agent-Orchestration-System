@@ -12,9 +12,12 @@ All endpoints follow the final verification checklist:
   ✓ No secrets in responses / logs
 """
 
+import hashlib
 import logging
+import secrets
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -76,6 +79,67 @@ def _user_profile(user) -> dict:
     }
 
 
+_REFRESH_COOKIE = "maos_refresh"
+
+
+def _uses_cookie_transport(request) -> bool:
+    return request.headers.get("X-Auth-Transport", "").lower() == "cookie"
+
+
+def _set_refresh_cookie(response, token: str):
+    from django.conf import settings
+
+    response.set_cookie(
+        _REFRESH_COOKIE,
+        token,
+        max_age=30 * 24 * 60 * 60,
+        path="/api/auth/",
+        secure=not settings.DEBUG,
+        httponly=True,
+        samesite=getattr(settings, "AUTH_REFRESH_COOKIE_SAMESITE", "Lax"),
+    )
+    return response
+
+
+def _clear_refresh_cookie(response):
+    from django.conf import settings
+
+    response.delete_cookie(
+        _REFRESH_COOKIE,
+        path="/api/auth/",
+        samesite=getattr(settings, "AUTH_REFRESH_COOKIE_SAMESITE", "Lax"),
+    )
+    return response
+
+
+def _require_allowed_cookie_origin(request):
+    """Protect cookie-authenticated refresh from cross-site request forgery."""
+    from django.conf import settings
+
+    origin = request.headers.get("Origin", "").rstrip("/")
+    allowed = {value.rstrip("/") for value in getattr(settings, "CORS_ALLOWED_ORIGINS", [])}
+    if not origin or origin not in allowed:
+        return Response({"error": "Cookie authentication requires an allowed Origin."}, status=403)
+    return None
+
+
+def _auth_token_response(tokens: dict, *, user=None, cookie_transport=False):
+    body = {
+        "access_token": tokens["access_token"],
+        "token_type": tokens.get("token_type", "Bearer"),
+        "expires_in": tokens.get("expires_in", 900),
+        "session_id": tokens.get("session_id"),
+    }
+    if user is not None:
+        body["user"] = _user_profile(user)
+    if not cookie_transport:
+        body["refresh_token"] = tokens["refresh_token"]
+    response = Response(body, status=status.HTTP_200_OK)
+    if cookie_transport:
+        _set_refresh_cookie(response, tokens["refresh_token"])
+    return response
+
+
 def _brute_guard(request, endpoint: str):
     identifier = get_client_identifier(request)
     blocked, retry_after = check_brute_force(identifier, endpoint)
@@ -92,27 +156,15 @@ def _brute_guard(request, endpoint: str):
 
 def _auth_response(user, provider: str, request) -> Response:
     tokens = jwt_service.issue_token_pair(user, provider=provider, request=request)
-    return Response(
-        {
-            "access_token": tokens["access_token"],
-            "refresh_token": tokens["refresh_token"],
-            "token_type": tokens["token_type"],
-            "expires_in": tokens["expires_in"],
-            "session_id": tokens["session_id"],
-            "user": _user_profile(user),
-        },
-        status=status.HTTP_200_OK,
-    )
+    return _auth_token_response(tokens, user=user, cookie_transport=_uses_cookie_transport(request))
 
 
 def _oauth_browser_redirect(user, provider: str, request, frontend_path: str):
     """
     Browser OAuth callbacks land on the backend with ?code=&state=.
-    Issue tokens, then redirect to the frontend callback page with tokens in the query.
+    Issue a refresh cookie, then redirect without tokens in the URL.
     API clients that send Accept: application/json still get JSON.
     """
-    from urllib.parse import urlencode
-
     from django.conf import settings
     from django.shortcuts import redirect
 
@@ -121,26 +173,12 @@ def _oauth_browser_redirect(user, provider: str, request, frontend_path: str):
     wants_json = "application/json" in accept and "text/html" not in accept
 
     if wants_json or request.GET.get("format") == "json":
-        return Response(
-            {
-                "access_token": tokens["access_token"],
-                "refresh_token": tokens["refresh_token"],
-                "token_type": tokens["token_type"],
-                "expires_in": tokens["expires_in"],
-                "session_id": tokens["session_id"],
-                "user": _user_profile(user),
-            },
-            status=status.HTTP_200_OK,
+        return _auth_token_response(
+            tokens, user=user, cookie_transport=_uses_cookie_transport(request)
         )
 
     frontend = getattr(settings, "FRONTEND_URL", "http://localhost:3000").rstrip("/")
-    query = urlencode(
-        {
-            "access_token": tokens["access_token"],
-            "refresh_token": tokens["refresh_token"],
-        }
-    )
-    return redirect(f"{frontend}{frontend_path}?{query}")
+    return _set_refresh_cookie(redirect(f"{frontend}{frontend_path}"), tokens["refresh_token"])
 
 
 # ---------------------------------------------------------------------------
@@ -340,6 +378,21 @@ def verify_email_view(request):
 
 
 @api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def websocket_ticket_view(request):
+    """Issue a 30-second, one-use credential so access JWTs never enter WS URLs."""
+    from rest_framework.exceptions import Throttled
+
+    ticket = secrets.token_urlsafe(32)
+    key = hashlib.sha256(ticket.encode("ascii")).hexdigest()
+    try:
+        cache.set(f"ws-ticket:{key}", str(request.user.pk), timeout=30)
+    except Exception as exc:
+        raise Throttled("WebSocket ticket service is unavailable.") from exc
+    return Response({"ticket": ticket, "expires_in": 30}, status=status.HTTP_201_CREATED)
+
+
+@api_view(["POST"])
 @permission_classes([AllowAny])
 def token_refresh_view(request):
     """POST /api/auth/refresh/ — rotate refresh token."""
@@ -348,6 +401,12 @@ def token_refresh_view(request):
         return guard
 
     raw_token = request.data.get("refresh_token", "").strip()
+    cookie_transport = not raw_token and bool(request.COOKIES.get(_REFRESH_COOKIE))
+    if cookie_transport:
+        origin_error = _require_allowed_cookie_origin(request)
+        if origin_error:
+            return origin_error
+        raw_token = request.COOKIES.get(_REFRESH_COOKIE, "").strip()
     if not raw_token:
         return Response(
             {"error": "refresh_token is required."}, status=status.HTTP_400_BAD_REQUEST
@@ -358,7 +417,11 @@ def token_refresh_view(request):
         tokens = jwt_service.rotate_refresh_token(raw_token, request=request)
         clear_failure_record(identifier, "token_refresh")
         audit_service.log_event("token_refresh", success=True, request=request)
-        return Response(tokens, status=status.HTTP_200_OK)
+        payload = jwt_service.decode_access_token(tokens["access_token"])
+        user = User.objects.filter(pk=payload["sub"], is_active=True).first()
+        if user is None:
+            return Response({"error": "Refresh session user is unavailable."}, status=status.HTTP_401_UNAUTHORIZED)
+        return _auth_token_response(tokens, user=user, cookie_transport=cookie_transport)
     except Exception as exc:  # noqa: BLE001
         record_failure(identifier, "token_refresh")
         return Response({"error": str(exc)}, status=status.HTTP_401_UNAUTHORIZED)
@@ -369,11 +432,18 @@ def token_refresh_view(request):
 def logout_view(request):
     """POST /api/auth/logout/ — revoke current device refresh token."""
     raw_token = request.data.get("refresh_token", "").strip()
+    cookie_transport = not raw_token and bool(request.COOKIES.get(_REFRESH_COOKIE))
+    if cookie_transport:
+        origin_error = _require_allowed_cookie_origin(request)
+        if origin_error:
+            return origin_error
+        raw_token = request.COOKIES.get(_REFRESH_COOKIE, "").strip()
     if raw_token:
         jwt_service.revoke_refresh_token(raw_token, reason="logout")
 
     audit_service.log_event("logout", user=request.user, request=request)
-    return Response({"message": "Logged out successfully."}, status=status.HTTP_200_OK)
+    response = Response({"message": "Logged out successfully."}, status=status.HTTP_200_OK)
+    return _clear_refresh_cookie(response) if cookie_transport else response
 
 
 @api_view(["POST"])
@@ -387,9 +457,10 @@ def logout_all_view(request):
         request=request,
         metadata={"tokens_revoked": count},
     )
-    return Response(
+    response = Response(
         {"message": f"All {count} sessions revoked."}, status=status.HTTP_200_OK
     )
+    return _clear_refresh_cookie(response) if request.COOKIES.get(_REFRESH_COOKIE) else response
 
 
 # ---------------------------------------------------------------------------

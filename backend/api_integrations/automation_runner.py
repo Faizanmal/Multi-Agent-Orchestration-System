@@ -86,8 +86,18 @@ def run_workflow(automation, user) -> dict:
     except VisualWorkflow.DoesNotExist:
         return {"status": "error", "message": "Workflow not found"}
 
+    membership_candidates = list(
+        user.workspace_memberships.filter(role__in=("admin", "member"))[:2]
+    )
+    if len(membership_candidates) != 1:
+        return {
+            "status": "error",
+            "message": "Automation requires an unambiguous workspace.",
+        }
+
     execution = WorkflowExecution.objects.create(
         workflow=workflow,
+        workspace=membership_candidates[0].workspace,
         input_data=automation.config,
         status="running",
         started_at=timezone.now(),
@@ -130,7 +140,7 @@ def run_integration_check(automation, user) -> dict:
 
     results = []
     for integ in APIIntegration.objects.filter(created_by=user, status="active"):
-        test = IntegrationToolRegistry.test_integration(integ)
+        test = IntegrationToolRegistry.test_integration(integ, user=user)
         results.append({"integration": integ.name, **test})
     failures = [r for r in results if r.get("status") != "success"]
     if failures and automation.config.get("slack_channel"):

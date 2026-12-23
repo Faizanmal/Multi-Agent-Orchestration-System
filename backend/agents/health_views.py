@@ -45,11 +45,11 @@ def health_check(request):
             status=status.HTTP_200_OK,
         )
 
-    except Exception as e:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         return Response(
             {
                 "status": "unhealthy",
-                "error": str(e),
+                "error": "dependency_check_failed",
                 "timestamp": datetime.now(UTC).isoformat(),
             },
             status=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -209,11 +209,11 @@ def readiness_check(request):
             status=status.HTTP_200_OK,
         )
 
-    except Exception as e:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         return Response(
             {
                 "ready": False,
-                "error": str(e),
+                "error": "dependency_check_failed",
                 "timestamp": datetime.now(UTC).isoformat(),
             },
             status=status.HTTP_503_SERVICE_UNAVAILABLE,

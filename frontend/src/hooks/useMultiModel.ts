@@ -1,5 +1,6 @@
 // Multi-Model Intelligence Hook
 import { useState, useCallback } from 'react';
+import { getAccessToken } from '@/lib/access-token';
 
 export interface ModelPreference {
   preferred_provider?: string;
@@ -43,7 +44,7 @@ export function useMultiModel() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
         },
         body: JSON.stringify({
           messages,
@@ -70,7 +71,7 @@ export function useMultiModel() {
     try {
       const response = await fetch('/api/multimodel/preferences/', {
         headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
         },
       });
 
@@ -90,7 +91,7 @@ export function useMultiModel() {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
         },
         body: JSON.stringify(preferences),
       });
@@ -106,7 +107,7 @@ export function useMultiModel() {
     try {
       const response = await fetch('/api/multimodel/models/', {
         headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
         },
       });
 
@@ -122,7 +123,7 @@ export function useMultiModel() {
     try {
       const response = await fetch('/api/multimodel/performance/', {
         headers: {
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
+          ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
         },
       });
 

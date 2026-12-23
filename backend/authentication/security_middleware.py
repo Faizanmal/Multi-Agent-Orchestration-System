@@ -174,16 +174,13 @@ class AuditLoggingMiddleware:
     def __call__(self, request):
         start_time = time.time()
 
-        # Capture request details
+        # Keep operational logs distinct from the access-controlled audit
+        # stream. Never place request values, identifiers or PII in log output.
         audit_data = {
             "timestamp": timezone.now().isoformat(),
-            "user": str(request.user) if request.user.is_authenticated else "Anonymous",
-            "user_id": str(request.user.id) if request.user.is_authenticated else None,
             "method": request.method,
-            "path": request.path,
-            "ip_address": self._get_client_ip(request),
-            "user_agent": request.META.get("HTTP_USER_AGENT", ""),
-            "referer": request.META.get("HTTP_REFERER", ""),
+            "route": getattr(getattr(request, "resolver_match", None), "route", None) or "unmatched",
+            "correlation_id": getattr(request, "request_id", "unknown"),
         }
 
         # Process request

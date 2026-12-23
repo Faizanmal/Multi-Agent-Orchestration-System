@@ -21,6 +21,7 @@ from django.contrib import admin
 from django.urls import include, path
 
 from agents import health_views
+from agents.observability_views import RunObservabilityView
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -29,6 +30,7 @@ urlpatterns = [
     path("health/status/", health_views.system_status, name="system_status"),
     path("health/ready/", health_views.readiness_check, name="readiness"),
     path("health/live/", health_views.liveness_check, name="liveness"),
+    path("health/operations/runs/", RunObservabilityView.as_view(), name="run-observability"),
     path("agents/", include("agents.urls")),
     path("mcp/", include("Mcp_Integration.urls")),
     path("models/", include("models.urls")),
@@ -71,6 +73,9 @@ urlpatterns = [
     ),
     path("api/auth/", include("authentication.urls", namespace="api_auth")),
     path("api/billing/", include("billing.urls", namespace="api_billing")),
+    path("policy/api/", include("orchestration_contracts.policy_urls")),
+    path("product/api/", include("orchestration_contracts.product_urls")),
+    path("", include("public_api.urls")),
 ]
 
 # Serve media files during development

@@ -14,12 +14,10 @@ services:
       - DEBUG=True
       - GROQ_API_KEY=${GROQ_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_URL=redis://host.docker.internal:6382/0
     volumes:
       - ./backend:/app
       - media_volume:/app/media
-    depends_on:
-      - redis
     command: >
       sh -c "python manage.py migrate &&
              python manage.py runserver 0.0.0.0:8000"
@@ -52,25 +50,7 @@ services:
     networks:
       - dev_network
 
-  # Redis for Caching and Channels
-  redis:
-    image: redis:7-alpine
-    container_name: multi_agent_redis_dev
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    command: redis-server --appendonly yes
-    networks:
-      - dev_network
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-
 volumes:
-  redis_data:
   media_volume:
 
 networks:

@@ -39,26 +39,24 @@ class ZapierService:
             Response data
         """
         try:
-            response = requests.post(
-                webhook_url,
-                json=data,
-                headers={"Content-Type": "application/json"},
-                timeout=30,
-            )
+            from security.egress import safe_post_json
 
-            response.raise_for_status()
-
-            logger.info(f"Zap triggered successfully: {webhook_url[:50]}...")
+            status_code, _, _, _ = safe_post_json(webhook_url, data, timeout=5)
+            if status_code >= 400:
+                raise ValueError("Webhook endpoint returned an unsuccessful response")
 
             return {
                 "success": True,
-                "status_code": response.status_code,
-                "response": response.text,
+                "status_code": status_code,
+                "response": "Response body omitted.",
             }
 
-        except requests.RequestException as e:
-            logger.error(f"Zap trigger failed: {e}")
-            return {"success": False, "error": str(e)}
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Zap trigger denied or failed (%s).", type(e).__name__)
+            return {
+                "success": False,
+                "error": "Webhook denied or unavailable by egress policy.",
+            }
 
     def verify_webhook_signature(self, payload: bytes, signature: str) -> bool:
         """Verify Zapier webhook signature"""
@@ -144,26 +142,26 @@ class MakeService:
                 "source": "MultiAgentSystem",
             }
 
-            response = requests.post(
-                webhook_url,
-                json=payload,
-                headers={"Content-Type": "application/json"},
-                timeout=30,
-            )
+            from security.egress import safe_post_json
 
-            response.raise_for_status()
+            status_code, _, _, _ = safe_post_json(webhook_url, payload, timeout=5)
+            if status_code >= 400:
+                raise ValueError("Webhook endpoint returned an unsuccessful response")
 
             logger.info("Make scenario triggered successfully")
 
             return {
                 "success": True,
-                "status_code": response.status_code,
-                "response": response.json() if response.content else {},
+                "status_code": status_code,
+                "response": "Response body omitted.",
             }
 
-        except requests.RequestException as e:
-            logger.error(f"Make scenario trigger failed: {e}")
-            return {"success": False, "error": str(e)}
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Make trigger denied or failed (%s).", type(e).__name__)
+            return {
+                "success": False,
+                "error": "Webhook denied or unavailable by egress policy.",
+            }
 
     def verify_webhook_signature(self, payload: bytes, signature: str) -> bool:
         """Verify Make webhook signature"""

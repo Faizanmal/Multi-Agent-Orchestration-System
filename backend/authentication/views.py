@@ -250,20 +250,23 @@ def reset_password_view(request):
 
 
 class APIKeyViewSet(generics.ListCreateAPIView):
-    """API Keys management"""
+    """Retire the legacy account-wide endpoint that stored raw credentials."""
 
-    serializer_class = APIKeySerializer
     permission_classes = [IsAuthenticated]  # noqa: RUF012
 
-    def get_queryset(self):
-        return APIKey.objects.filter(user=self.request.user)
-
-    def perform_create(self, serializer):
-        # Generate API key
-        api_key = "".join(
-            secrets.choice(string.ascii_letters + string.digits) for _ in range(64)
+    def list(self, request, *args, **kwargs):
+        return Response(
+            {
+                "error": {
+                    "code": "legacy_api_keys_retired",
+                    "message": "Use workspace-scoped developer keys with explicit scopes and workflow access.",
+                }
+            },
+            status=status.HTTP_410_GONE,
         )
-        serializer.save(user=self.request.user, key=api_key)
+
+    def create(self, request, *args, **kwargs):
+        return self.list(request, *args, **kwargs)
 
 
 @api_view(["DELETE"])

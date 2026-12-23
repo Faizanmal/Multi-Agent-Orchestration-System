@@ -22,22 +22,23 @@ class PerformanceTrackingMiddleware(MiddlewareMixin):
 
             # Log performance metrics
             logger.info(
-                f"Request Performance - "
-                f"Method: {request.method}, "
-                f"Path: {request.path}, "
-                f"Status: {response.status_code}, "
-                f"Duration: {duration:.4f}s"
+                "request_performance method=%s route=%s status=%s duration_ms=%.2f correlation_id=%s",
+                request.method,
+                _route_template(request),
+                response.status_code,
+                duration * 1000,
+                getattr(request, "request_id", "unknown"),
             )
 
             # Add performance headers for debugging
             response["X-Response-Time"] = f"{duration:.4f}s"
 
             # For agent-related endpoints, log additional metrics
-            if "/agents/" in request.path:
+            if "/agents/" in _route_template(request):
                 logger.info(
-                    f"Agent Request Performance - "
-                    f"Path: {request.path}, "
-                    f"Duration: {duration:.4f}s"
+                    "agent_request_performance route=%s duration_ms=%.2f correlation_id=%s",
+                    _route_template(request), duration * 1000,
+                    getattr(request, "request_id", "unknown"),
                 )
 
         return response
@@ -47,9 +48,15 @@ class PerformanceTrackingMiddleware(MiddlewareMixin):
         if hasattr(request, "start_time"):
             duration = time.time() - request.start_time
             logger.error(
-                f"Request Exception - "
-                f"Method: {request.method}, "
-                f"Path: {request.path}, "
-                f"Duration: {duration:.4f}s, "
-                f"Exception: {exception!s}"
+                "request_exception method=%s route=%s duration_ms=%.2f exception_type=%s correlation_id=%s",
+                request.method,
+                _route_template(request),
+                duration * 1000,
+                type(exception).__name__,
+                getattr(request, "request_id", "unknown"),
             )
+
+
+def _route_template(request):
+    match = getattr(request, "resolver_match", None)
+    return getattr(match, "route", None) or "unmatched"

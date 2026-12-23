@@ -13,7 +13,6 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from .advanced_views import (
     advanced_login_view,
     advanced_register_view,
-    audit_log_view,
     delete_account_view,
     firebase_auth_view,
     github_callback_view,
@@ -27,11 +26,13 @@ from .advanced_views import (
     me_view,
     revoke_session_view,
     token_refresh_view,
+    websocket_ticket_view,
     unlink_github_view,
     unlink_google_view,
     update_profile_view,
     verify_email_view,
 )
+from .audit_views import audit_log_view
 from .advanced_views import (
     logout_view as advanced_logout_view,
 )
@@ -81,6 +82,7 @@ urlpatterns = [
     path("v2/verify-email/", verify_email_view, name="verify_email"),
     # Token management
     path("refresh/", token_refresh_view, name="token_refresh"),
+    path("websocket-ticket/", websocket_ticket_view, name="websocket_ticket"),
     path("logout-current/", advanced_logout_view, name="logout_current"),
     path("logout-all/", logout_all_view, name="logout_all"),
     # Firebase

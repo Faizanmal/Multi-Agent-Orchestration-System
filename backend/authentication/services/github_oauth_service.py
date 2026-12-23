@@ -12,6 +12,7 @@ import os
 import secrets
 import uuid
 from datetime import timedelta
+from urllib.parse import urlencode
 
 import requests as http_requests
 from django.conf import settings
@@ -78,7 +79,7 @@ def build_authorization_url(
         "state": state,
         "allow_signup": "true",
     }
-    query = "&".join(f"{k}={v}" for k, v in params.items())
+    query = urlencode(params)
     return f"{GITHUB_AUTH_URL}?{query}", state
 
 
@@ -99,11 +100,17 @@ def handle_callback(code: str, state: str, request=None):
     except OAuthState.DoesNotExist:
         raise ValueError("Invalid OAuth state parameter.")
 
-    if not state_record.is_valid():
+    if not state_record.is_valid() or state_record.redirect_uri != _callback_url():
         raise ValueError("OAuth state has expired or already been used.")
 
-    state_record.used = True
-    state_record.save(update_fields=["used"])
+    from django.db import transaction
+
+    with transaction.atomic():
+        claimed = OAuthState.objects.filter(
+            pk=state_record.pk, used=False, expires_at__gt=timezone.now()
+        ).update(used=True)
+    if not claimed:
+        raise ValueError("OAuth state has expired or already been used.")
 
     access_token = _exchange_code(code)
     github_user = _fetch_user(access_token)

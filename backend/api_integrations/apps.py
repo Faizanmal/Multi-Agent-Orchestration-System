@@ -16,11 +16,14 @@ class ApiIntegrationsConfig(AppConfig):
             "check",
             "collectstatic",
             "test",
+            "pytest",
             "shell",
             "createsuperuser",
             "showmigrations",
         }
-        if any(cmd in sys.argv for cmd in skip_cmds) or any(
+        if "pytest" in sys.modules or any(
+            "pytest" in arg.lower() for arg in sys.argv
+        ) or any(cmd in sys.argv for cmd in skip_cmds) or any(
             a.startswith("seed_") for a in sys.argv
         ):
             return

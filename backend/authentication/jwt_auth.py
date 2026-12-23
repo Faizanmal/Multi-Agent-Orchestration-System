@@ -7,6 +7,7 @@ Authorization: Bearer <token> header.
 Kept intentionally thin – all crypto logic lives in services/jwt_service.py.
 """
 
+import hashlib
 import logging
 
 from django.contrib.auth import get_user_model
@@ -69,12 +70,12 @@ class JWTAuthentication(authentication.BaseAuthentication):
 
 
 # ---------------------------------------------------------------------------
-# WebSocket JWT middleware (token via query string)
+# WebSocket ticket middleware (one-time ticket via query string)
 # ---------------------------------------------------------------------------
 
 
 class WebSocketJWTAuthMiddleware:
-    """ASGI middleware: validates ?token=<jwt> for WebSocket connections."""
+    """ASGI middleware: consumes ?ticket=<one-time-ticket>, never a long-lived JWT."""
 
     def __init__(self, inner):
         self.inner = inner
@@ -84,21 +85,30 @@ class WebSocketJWTAuthMiddleware:
 
         from channels.db import database_sync_to_async
         from django.contrib.auth.models import AnonymousUser
+        from django.core.cache import cache
 
         query_string = scope.get("query_string", b"").decode()
         params = parse_qs(query_string)
-        token = params.get("token", [None])[0]
+        ticket = params.get("ticket", [None])[0]
 
         scope["user"] = AnonymousUser()
-        if token:
+        if ticket and len(ticket) <= 128:
             try:
-                payload = decode_access_token(token)
-                user_id = payload.get("sub")
-                user = await database_sync_to_async(
-                    lambda: User.objects.filter(
+                ticket_hash = hashlib.sha256(ticket.encode("ascii")).hexdigest()
+                cache_key = f"ws-ticket:{ticket_hash}"
+                consumed_key = f"ws-ticket-consumed:{ticket_hash}"
+
+                @database_sync_to_async
+                def consume_ticket():
+                    user_id = cache.get(cache_key)
+                    if user_id is None or not cache.add(consumed_key, "1", timeout=60):
+                        return None
+                    cache.delete(cache_key)
+                    return User.objects.filter(
                         id=user_id, is_active=True, account_locked=False
                     ).first()
-                )()
+
+                user = await consume_ticket()
                 if user:
                     scope["user"] = user
             except Exception:  # noqa: BLE001, S110

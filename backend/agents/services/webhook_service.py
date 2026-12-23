@@ -104,27 +104,33 @@ class WebhookService:
 
         try:
             start_time = time.time()
+            from security.egress import safe_fetch
 
-            response = requests.post(
-                delivery.request_url, data=payload, headers=headers, timeout=timeout
+            status_code, _, _, _ = safe_fetch(
+                delivery.request_url,
+                method="POST",
+                headers=headers,
+                body=payload.encode("utf-8"),
+                timeout=min(float(timeout), 10),
+                max_bytes=64_000,
             )
 
             response_time = int((time.time() - start_time) * 1000)
 
             # Record response
-            delivery.response_status_code = response.status_code
-            delivery.response_headers = dict(response.headers)
-            delivery.response_body = response.text[:5000]  # Limit size
+            delivery.response_status_code = status_code
+            delivery.response_headers = {}
+            delivery.response_body = ""
             delivery.response_time_ms = response_time
 
             # Check if successful
-            if 200 <= response.status_code < 300:
+            if 200 <= status_code < 300:
                 delivery.status = "success"
                 delivery.delivered_at = timezone.now()
                 delivery.webhook.update_stats(True, response_time)
             else:
                 delivery.status = "failed"
-                delivery.error_message = f"HTTP {response.status_code}"
+                delivery.error_message = f"HTTP {status_code}"
                 delivery.webhook.update_stats(False)
 
                 # Schedule retry if attempts remaining
@@ -145,8 +151,8 @@ class WebhookService:
 
         except Exception as e:  # noqa: BLE001
             delivery.status = "failed"
-            delivery.error_message = str(e)
-            delivery.error_trace = str(e.__traceback__)
+            delivery.error_message = "Delivery denied or failed by outbound policy."
+            delivery.error_trace = type(e).__name__
             delivery.webhook.update_stats(False)
 
             if delivery.attempt_number < delivery.max_attempts:
@@ -390,7 +396,9 @@ class NotificationService:
         if prefs.slack_channel:
             payload["channel"] = prefs.slack_channel
 
-        requests.post(prefs.slack_webhook_url, json=payload)
+        from security.egress import safe_post_json
+
+        safe_post_json(prefs.slack_webhook_url, payload)
 
     @staticmethod
     def _get_slack_color(notification_type: str) -> str:

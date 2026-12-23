@@ -1,5 +1,6 @@
 """Base class for third-party integration providers."""
 
+import logging
 import time
 from abc import ABC, abstractmethod
 from typing import Any
@@ -97,29 +98,47 @@ class IntegrationProvider(ABC):
         cls, integration: APIIntegration, tool_name: str, params: dict[str, Any]
     ) -> dict[str, Any]:
         start = time.time()
+        secrets_to_mask = _collect_secret_values(integration.get_auth_data() or {})
         try:
-            result = cls.execute_tool(integration, tool_name, params)
+            from agents.services.provider_circuit import call
+
+            result = call(f"{cls.provider_key}:{integration.pk}", lambda: cls.execute_tool(integration, tool_name, params))
+            result = _redact(result, secrets_to_mask)
             elapsed = (time.time() - start) * 1000
             status = "success" if result.get("status") == "success" else "error"
             cls.log_call(
                 integration,
                 status,
                 elapsed,
-                response_data=result,
-                error_message=result.get("message", ""),
-                request_data={"tool": tool_name, "params": params},
+                response_data=_provider_diagnostics(result),
+                error_message=("Provider call returned an error." if status == "error" else ""),
+                request_data={"tool": tool_name, "parameter_count": len(params)},
+            )
+            # Bounded dimensions only; never include workspace/user/account IDs.
+            logging.getLogger("api_integrations.provider").info(
+                "provider_call provider=%s status=%s duration_ms=%.2f",
+                cls.provider_key, status, elapsed,
             )
             return result
         except Exception as e:  # noqa: BLE001
             elapsed = (time.time() - start) * 1000
+            safe_error = f"Provider request failed ({type(e).__name__})."
             cls.log_call(
                 integration,
                 "error",
                 elapsed,
-                error_message=str(e),
-                request_data={"tool": tool_name, "params": params},
+                error_message=safe_error,
+                request_data={"tool": tool_name, "parameter_count": len(params)},
             )
-            return {"status": "error", "message": str(e)}
+            logging.getLogger("api_integrations.provider").warning(
+                "provider_call provider=%s status=error error_type=%s duration_ms=%.2f",
+                cls.provider_key, type(e).__name__, elapsed,
+            )
+            return {
+                "status": "error",
+                "message": safe_error,
+                **({"retry_after": int(e.retry_after)} if getattr(e, "retry_after", None) is not None else {}),
+            }
 
     @classmethod
     def _auth(cls, integration: APIIntegration) -> dict[str, Any]:
@@ -132,3 +151,66 @@ class IntegrationProvider(ABC):
             if auth.get(key):
                 return str(auth[key])
         return ""
+
+
+def _redact(value, secrets_to_mask):
+    """Remove credential values recursively from persisted and returned provider data."""
+    if isinstance(value, dict):
+        return {
+            key: "[REDACTED]"
+            if _is_sensitive_name(str(key))
+            else _redact(item, secrets_to_mask)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact(item, secrets_to_mask) for item in value]
+    if isinstance(value, str):
+        for secret in secrets_to_mask:
+            value = value.replace(secret, "[REDACTED]")
+        return value
+    return value
+
+
+def _is_sensitive_name(name):
+    lowered = name.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "token",
+            "secret",
+            "password",
+            "api_key",
+            "authorization",
+            "cookie",
+            "credential",
+        )
+    )
+
+
+def _provider_diagnostics(result):
+    if not isinstance(result, dict):
+        return {"result_type": type(result).__name__}
+    summary = {"status": result.get("status", "unknown")}
+    for field in ("status_code", "provider_code"):
+        value = result.get(field)
+        if isinstance(value, (str, int)) and len(str(value)) <= 64:
+            summary[field] = value
+    retry_after = result.get("retry_after")
+    if isinstance(retry_after, (str, int, float)):
+        summary["retry_after"] = min(max(float(retry_after), 0), 300)
+    return summary
+
+
+def _collect_secret_values(value, key=""):
+    values = []
+    if isinstance(value, dict):
+        for child_key, child in value.items():
+            values.extend(_collect_secret_values(child, str(child_key)))
+    elif isinstance(value, list):
+        for child in value:
+            values.extend(_collect_secret_values(child, key))
+    elif key and _is_sensitive_name(key) and isinstance(value, (str, int, float)):
+        raw = str(value)
+        if len(raw) >= 4:
+            values.append(raw)
+    return values

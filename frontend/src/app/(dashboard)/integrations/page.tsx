@@ -22,8 +22,6 @@ import {
   Mail,
   Calendar,
   Shield,
-  Eye,
-  EyeOff,
   TestTube,
   Link2,
   Unlink,
@@ -67,6 +65,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
+import { WorkspaceConnectionPanel } from '@/components/integrations/WorkspaceConnectionPanel';
 
 type IntegrationUI = IntegrationRecord & {
   icon: LucideIcon;
@@ -340,17 +339,13 @@ export default function IntegrationsPage() {
   const [category, setCategory] = useState('all');
   const [showConnectDialog, setShowConnectDialog] = useState(false);
   const [selectedIntegration, setSelectedIntegration] = useState<IntegrationUI | null>(null);
-  const [editingIntegrationId, setEditingIntegrationId] = useState<string | null>(null);
   
   // New Integration Form State
   const [newIntegrationType, setNewIntegrationType] = useState('');
-  const [newIntegrationKey, setNewIntegrationKey] = useState('');
   const [newIntegrationName, setNewIntegrationName] = useState('');
   const [newIntegrationEndpoint, setNewIntegrationEndpoint] = useState('');
-  const [newIntegrationExtra, setNewIntegrationExtra] = useState<Record<string, string>>({});
   const [isCreating, setIsCreating] = useState(false);
   
-  const [showApiKey, setShowApiKey] = useState(false);
   const [activityLogs, setActivityLogs] = React.useState<ActivityLogUI[]>([]);
   const [testingId, setTestingId] = React.useState<string | null>(null);
 
@@ -477,25 +472,9 @@ export default function IntegrationsPage() {
   };
 
   const resetConnectForm = () => {
-    setEditingIntegrationId(null);
     setNewIntegrationType('');
-    setNewIntegrationKey('');
     setNewIntegrationName('');
     setNewIntegrationEndpoint('');
-    setNewIntegrationExtra({});
-  };
-
-  const startIntegrationUpdate = (integration: IntegrationUI) => {
-    const providerId = integration.description || '';
-    setEditingIntegrationId(integration.id);
-    setNewIntegrationType(providerId);
-    setNewIntegrationName(integration.name);
-    setNewIntegrationEndpoint(integration.endpoint || INTEGRATION_DEFAULTS[providerId]?.endpoint || '');
-    setNewIntegrationKey('');
-    setNewIntegrationExtra({});
-    setShowApiKey(false);
-    setSelectedIntegration(null);
-    setShowConnectDialog(true);
   };
 
   const canConnect = () => {
@@ -508,18 +487,8 @@ export default function IntegrationsPage() {
         return false;
       }
     }
-    if (!newIntegrationKey) return false;
-    if (newIntegrationType === 'jira' && !newIntegrationExtra.email) return false;
-    if (newIntegrationType === 'discord' && !newIntegrationExtra.guild_id) return false;
-    if (newIntegrationType === 'aws' && !newIntegrationExtra.secret_access_key) return false;
-    if (newIntegrationType === 'trello' && !newIntegrationExtra.token) return false;
-    if (newIntegrationType === 'twilio' && !newIntegrationExtra.account_sid) return false;
-    if (newIntegrationType === 'whatsapp' && !newIntegrationExtra.phone_number_id) return false;
-    if (newIntegrationType === 'instagram' && !newIntegrationExtra.ig_user_id) return false;
-    if (newIntegrationType === 'shopify') {
-      const endpoint = newIntegrationEndpoint || '';
-      if (!newIntegrationExtra.shop_domain && !endpoint.includes('myshopify.com')) return false;
-    }
+    if (!newIntegrationEndpoint) return false;
+    if (newIntegrationType === 'shopify' && !newIntegrationEndpoint.includes('myshopify.com')) return false;
     if (newIntegrationType === 'supabase') {
       const endpoint = newIntegrationEndpoint || '';
       if (!endpoint || endpoint.includes('YOUR_PROJECT')) return false;
@@ -553,6 +522,8 @@ export default function IntegrationsPage() {
             Add Integration
           </Button>
         </div>
+
+        <WorkspaceConnectionPanel />
 
         {/* Stats */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -857,20 +828,16 @@ export default function IntegrationsPage() {
         <Dialog open={showConnectDialog} onOpenChange={setShowConnectDialog}>
           <DialogContent className="max-w-xl">
             <DialogHeader>
-              <DialogTitle>{editingIntegrationId ? 'Replace integration credentials' : 'Add Integration'}</DialogTitle>
-              <DialogDescription>
-                {editingIntegrationId ? 'Enter the complete new credentials. Existing secrets are never displayed.' : 'Connect a new service to your agent platform'}
-              </DialogDescription>
+              <DialogTitle>Add provider</DialogTitle>
+              <DialogDescription>Register provider details first, then add credentials and tool permissions in the workspace connection panel.</DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
               <div className="space-y-2">
                 <Label>Select Integration</Label>
-                <Select value={newIntegrationType} disabled={Boolean(editingIntegrationId)} onValueChange={(v) => {
+                <Select value={newIntegrationType} onValueChange={(v) => {
                   setNewIntegrationType(v);
                   const defaults = INTEGRATION_DEFAULTS[v];
                   setNewIntegrationEndpoint(defaults?.endpoint || '');
-                  setNewIntegrationExtra({});
-                  setNewIntegrationKey('');
                 }}>
                   <SelectTrigger>
                     <SelectValue placeholder="Choose an integration" />
@@ -898,50 +865,7 @@ export default function IntegrationsPage() {
                   />
                 </div>
               )}
-              {newIntegrationType && INTEGRATION_DEFAULTS[newIntegrationType]?.extraFields?.map((field) => (
-                <div key={field.key} className="space-y-2">
-                  <Label htmlFor={field.key}>{field.label}</Label>
-                  <Input
-                    id={field.key}
-                    type={field.key.includes('secret') || field.key.includes('token') ? (showApiKey ? 'text' : 'password') : 'text'}
-                    placeholder={field.placeholder}
-                    value={newIntegrationExtra[field.key] || ''}
-                    onChange={(e) => setNewIntegrationExtra((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                  />
-                </div>
-              ))}
-              <div className="space-y-2">
-                <Label htmlFor="apiKey">
-                  {INTEGRATION_DEFAULTS[newIntegrationType]?.authLabel || (newIntegrationType === 'gmail' ? 'OAuth Credentials JSON' : 'API Key')}
-                </Label>
-                <div className="relative">
-                  <Input
-                    id="apiKey"
-                    type={showApiKey ? 'text' : 'password'}
-                    placeholder={
-                      INTEGRATION_DEFAULTS[newIntegrationType]?.placeholder ||
-                      (newIntegrationType === 'gmail'
-                        ? '{"access_token": "...", "scope": "https://www.googleapis.com/auth/gmail.readonly"}'
-                        : 'sk-...')
-                    }
-                    value={newIntegrationKey}
-                    onChange={(e) => setNewIntegrationKey(e.target.value)}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 h-6 w-6"
-                    onClick={() => setShowApiKey(!showApiKey)}
-                  >
-                    {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </Button>
-                </div>
-                {INTEGRATION_DEFAULTS[newIntegrationType]?.hint && (
-                  <p className="text-xs text-muted-foreground">
-                    {INTEGRATION_DEFAULTS[newIntegrationType].hint}
-                  </p>
-                )}
-              </div>
+              <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">Provider credentials are added after registration in Workspace connection permissions, where you can review the exact tools and scopes first.</p>
               <div className="space-y-2">
                 <Label htmlFor="name">Connection Name (optional)</Label>
                 <Input 
@@ -964,58 +888,6 @@ export default function IntegrationsPage() {
                   try {
                     const template = predefinedTemplates.find(t => t.id === newIntegrationType);
                     const defaults = INTEGRATION_DEFAULTS[newIntegrationType];
-                    let authentication: Record<string, string> = { api_key: newIntegrationKey };
-                    if (newIntegrationType === 'jira') {
-                      authentication = { email: newIntegrationExtra.email || '', api_key: newIntegrationKey };
-                    } else if (newIntegrationType === 'discord') {
-                      authentication = { api_key: newIntegrationKey, guild_id: newIntegrationExtra.guild_id || '' };
-                    } else if (newIntegrationType === 'aws') {
-                      authentication = {
-                        access_key_id: newIntegrationKey,
-                        secret_access_key: newIntegrationExtra.secret_access_key || '',
-                        region: newIntegrationExtra.region || 'us-east-1',
-                      };
-                    } else if (newIntegrationType === 'trello') {
-                      authentication = { api_key: newIntegrationKey, token: newIntegrationExtra.token || '' };
-                    } else if (newIntegrationType === 'twilio') {
-                      authentication = {
-                        auth_token: newIntegrationKey,
-                        account_sid: newIntegrationExtra.account_sid || '',
-                        from_number: newIntegrationExtra.from_number || '',
-                      };
-                    } else if (newIntegrationType === 'whatsapp') {
-                      authentication = {
-                        access_token: newIntegrationKey,
-                        phone_number_id: newIntegrationExtra.phone_number_id || '',
-                      };
-                    } else if (newIntegrationType === 'instagram') {
-                      authentication = {
-                        access_token: newIntegrationKey,
-                        ig_user_id: newIntegrationExtra.ig_user_id || '',
-                      };
-                    } else if (newIntegrationType === 'shopify') {
-                      authentication = {
-                        api_key: newIntegrationKey,
-                        shop_domain: newIntegrationExtra.shop_domain || '',
-                      };
-                    } else if (
-                      ['gmail', 'calendar', 'google_drive', 'outlook', 'microsoft_teams', 'onedrive'].includes(newIntegrationType) &&
-                      newIntegrationKey.trim().startsWith('{')
-                    ) {
-                      try { authentication = JSON.parse(newIntegrationKey); } catch { /* keep api_key */ }
-                    } else if (
-                      ['outlook', 'microsoft_teams', 'onedrive', 'google_drive'].includes(newIntegrationType) &&
-                      !newIntegrationKey.trim().startsWith('{')
-                    ) {
-                      authentication = { access_token: newIntegrationKey };
-                    } else if (newIntegrationType === 'airtable') {
-                      authentication = {
-                        api_key: newIntegrationKey,
-                        base_id: newIntegrationExtra.base_id || '',
-                      };
-                    } else if (newIntegrationType === 'webhook' && !newIntegrationKey.trim()) {
-                      authentication = {};
-                    }
                     const categoryMap: Record<string, string> = {
                       ai: 'AI/ML',
                       communication: 'Social',
@@ -1035,37 +907,27 @@ export default function IntegrationsPage() {
                       outlook: 'outlook',
                       dropbox: 'dropbox',
                     };
-                    const wasEditing = Boolean(editingIntegrationId);
-                    if (editingIntegrationId) {
-                      await apiClient.updateAPIIntegration(editingIntegrationId, {
-                        name: newIntegrationName || template?.name || 'Integration',
-                        endpoint: newIntegrationEndpoint || defaults?.endpoint || '',
-                        authentication,
-                      });
-                    } else {
-                      await apiClient.createAPIIntegration({
-                        name: newIntegrationName || template?.name || 'New Integration',
-                        type: newIntegrationType === 'webhook' ? 'Webhook' : 'REST',
-                        category: categoryMap[template?.type || ''] || 'Other',
-                        endpoint: newIntegrationEndpoint || defaults?.endpoint || '',
-                        description: descriptionMap[newIntegrationType] || newIntegrationType,
-                        authentication,
-                        status: 'active',
-                      });
-                    }
+                    await apiClient.createAPIIntegration({
+                      name: newIntegrationName || template?.name || 'New Integration',
+                      type: newIntegrationType === 'webhook' ? 'Webhook' : 'REST',
+                      category: categoryMap[template?.type || ''] || 'Other',
+                      endpoint: newIntegrationEndpoint || defaults?.endpoint || '',
+                      description: descriptionMap[newIntegrationType] || newIntegrationType,
+                      status: 'inactive',
+                    });
                     setShowConnectDialog(false);
                     resetConnectForm();
                     await loadIntegrations();
-                    toast({ title: wasEditing ? 'Credentials updated' : 'Integration connected', description: `${template?.name || 'Service'} is ready to use.` });
+                    toast({ title: 'Provider registered', description: 'Review tool permissions and add credentials in Workspace connection permissions.' });
                   } catch (error: unknown) {
-                    toast({ title: editingIntegrationId ? 'Could not update credentials' : 'Failed to connect', description: axiosErrorDetail(error) || errorMessage(error), variant: 'destructive' });
+                    toast({ title: 'Provider registration failed', description: axiosErrorDetail(error) || errorMessage(error), variant: 'destructive' });
                   } finally {
                     setIsCreating(false);
                   }
                 }}
               >
                 {isCreating ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
-                {editingIntegrationId ? 'Update credentials' : 'Connect'}
+                Register provider
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -1093,7 +955,7 @@ export default function IntegrationsPage() {
                     </div>
                     {getStatusBadge(selectedIntegration.status)}
                   </div>
-                  <p className="text-sm text-muted-foreground">Credentials are stored securely and never shown here. Use “Replace credentials” to rotate them.</p>
+                  <p className="text-sm text-muted-foreground">Credentials are managed separately for each workspace and are never shown here.</p>
                 </div>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => setSelectedIntegration(null)}>
@@ -1102,7 +964,10 @@ export default function IntegrationsPage() {
                   <Button variant="outline" onClick={() => void handleTestIntegration(selectedIntegration.id)} disabled={testingId === selectedIntegration.id}>
                     {testingId === selectedIntegration.id ? 'Testing…' : 'Test connection'}
                   </Button>
-                  <Button onClick={() => startIntegrationUpdate(selectedIntegration)}>Replace credentials</Button>
+                  <Button onClick={() => {
+                    setSelectedIntegration(null);
+                    document.getElementById('workspace-connection-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }}>Manage workspace connection</Button>
                 </DialogFooter>
               </>
             )}

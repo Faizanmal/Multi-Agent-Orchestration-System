@@ -44,11 +44,17 @@ class VisualWorkflowExecutor:
         workflow_definition: dict[str, Any],
         context: dict[str, Any] | None = None,
         user=None,
+        cancel_check=None,
+        event_callback=None,
+        resume_after_node: str | None = None,
     ):
         self.nodes: list[dict[str, Any]] = workflow_definition.get("nodes", [])
         self.edges: list[dict[str, Any]] = workflow_definition.get("edges", [])
         self.context = context or {}
         self.user = user
+        self.cancel_check = cancel_check
+        self.event_callback = event_callback
+        self.resume_after_node = resume_after_node
 
         self.node_map = {node["id"]: node for node in self.nodes}
         self.outgoing_edges: dict[str, list] = {node["id"]: [] for node in self.nodes}
@@ -85,13 +91,23 @@ class VisualWorkflowExecutor:
             "Starting workflow execution. Found %s trigger nodes.", len(triggers)
         )
 
-        completed_nodes: set[str] = set()
-        skipped_nodes: set[str] = set()
-        ready = {n["id"] for n in triggers}
+        completed_nodes: set[str] = {key[5:] for key in self.context if key.startswith("node_")} if self.resume_after_node else set()
+        skipped_nodes: set[str] = set(self.context.pop("_skipped_nodes", [])) if self.resume_after_node else set()
+        ready = {edge.get("target") for edge in self.outgoing_edges.get(self.resume_after_node, [])} if self.resume_after_node else {n["id"] for n in triggers}
+        if self.resume_after_node:
+            completed_nodes.add(self.resume_after_node)
         visits_without_progress = 0
         max_stalls = max(len(self.nodes) * 3, 10)
 
         while ready:
+            if self.cancel_check and self.cancel_check():
+                return {
+                    "status": "cancelled",
+                    "context": self.context,
+                    "log": self.execution_log,
+                    "nodes_executed": len(completed_nodes),
+                    "nodes_skipped": len(skipped_nodes),
+                }
             batch_ids = [
                 nid
                 for nid in list(ready)
@@ -108,7 +124,7 @@ class VisualWorkflowExecutor:
                 if stuck:
                     ready.discard(stuck)
                     skipped_nodes.add(stuck)
-                    self.execution_log.append(
+                    self._append_log(
                         {
                             "node_id": stuck,
                             "status": "skipped",
@@ -125,27 +141,34 @@ class VisualWorkflowExecutor:
             for nid in batch_ids:
                 ready.discard(nid)
 
+            batch_started = datetime.now(UTC).isoformat()
             results = self._execute_batch(batch_nodes)
 
             for node_id, outcome in results.items():
                 if outcome.get("_failed"):
-                    self.execution_log.append(
+                    self._append_log(
                         {
                             "node_id": node_id,
                             "status": "failed",
                             "error": outcome.get("error"),
+                            "started_at": batch_started,
                             "timestamp": datetime.now(UTC).isoformat(),
                         }
                     )
                     # Halt further scheduling for this branch
                     continue
 
+                if outcome.get("status") == "awaiting_approval":
+                    self._append_log({"node_id": node_id, "status": "awaiting_approval", "result": outcome, "started_at": batch_started, "timestamp": datetime.now(UTC).isoformat()})
+                    return {"status": "awaiting_approval", "paused_node_id": node_id, "context": self.context, "log": self.execution_log, "nodes_executed": len(completed_nodes), "nodes_skipped": len(skipped_nodes), "skipped_nodes": list(skipped_nodes)}
+
                 self.context[f"node_{node_id}"] = outcome
-                self.execution_log.append(
+                self._append_log(
                     {
                         "node_id": node_id,
                         "status": "success",
                         "result": outcome,
+                        "started_at": batch_started,
                         "timestamp": datetime.now(UTC).isoformat(),
                     }
                 )
@@ -182,7 +205,16 @@ class VisualWorkflowExecutor:
             "log": self.execution_log,
             "nodes_executed": len(completed_nodes),
             "nodes_skipped": len(skipped_nodes),
+            "skipped_nodes": list(skipped_nodes),
         }
+
+    def _append_log(self, event: dict[str, Any]) -> None:
+        self.execution_log.append(event)
+        if self.event_callback:
+            try:
+                self.event_callback(event)
+            except Exception:  # noqa: BLE001
+                logger.exception("Could not persist workflow step event")
 
     def _deps_satisfied(
         self, node_id: str, completed: set[str], skipped: set[str]
@@ -220,6 +252,12 @@ class VisualWorkflowExecutor:
         node_type = data.get("nodeType", "action")
         logger.info("Executing node %s of type %s", node["id"], node_type)
 
+        if self.context.get("execution_mode") == "replay" and node_type in ("agent", "action"):
+            from orchestration_contracts.models import ReplayJob
+            from orchestration_contracts.replay_gateway import replay_agent_result
+            job = ReplayJob.objects.get(pk=self.context["_replay_job_id"])
+            return replay_agent_result(job, data, node["id"])
+
         if node_type == "trigger":
             return self._execute_trigger(data)
         if node_type in ("agent", "action"):
@@ -227,13 +265,13 @@ class VisualWorkflowExecutor:
         if node_type == "condition":
             return self._execute_condition(data)
         if node_type == "integration":
-            return self._execute_integration(data)
+            return self._execute_integration(data, node_id=node["id"])
         raise WorkflowExecutionError(f"Unsupported workflow node type: {node_type}")
 
     def _execute_trigger(self, data: dict[str, Any]) -> dict[str, Any]:
         return {
             "event": "workflow_started",
-            "timestamp": datetime.now(UTC).isoformat(),
+            "timestamp": self.context.get("_replay_clock") if self.context.get("execution_mode") == "replay" else datetime.now(UTC).isoformat(),
             "payload": data.get("payload") or self.context.get("input_data", {}),
         }
 
@@ -361,7 +399,9 @@ class VisualWorkflowExecutor:
 
         return _eval(tree)
 
-    def _execute_integration(self, data: dict[str, Any]) -> dict[str, Any]:
+    def _execute_integration(self, data: dict[str, Any], node_id: str = "") -> dict[str, Any]:
+        if self.context.get("_preview_mode"):
+            raise WorkflowExecutionError("Integration calls are disabled in preview mode.")
         tool_name = data.get("tool_name")
         params = data.get("params", {})
         if not isinstance(params, dict):
@@ -369,23 +409,25 @@ class VisualWorkflowExecutor:
                 "Integration tool parameters must be a JSON object."
             )
 
-        from .external_tools import (
-            calculate,
-            fetch_url_content,
-            get_current_datetime,
-            web_search,
-        )
+        if self.context.get("execution_mode") == "replay":
+            from orchestration_contracts.models import ReplayJob
+            from orchestration_contracts.replay_gateway import replay_tool_result
+            from orchestration_contracts.provenance import scrub
+            job = ReplayJob.objects.get(pk=self.context["_replay_job_id"])
+            if data.get("tool_name") == "calculate":
+                from . import external_tools
+                return external_tools.calculate.invoke(params)
+            result = replay_tool_result(job, str(data.get("tool_name") or ""), scrub(params), node_id)
+            if result.get("status") != "success":
+                raise WorkflowExecutionError(result.get("message", "Replay dependency unavailable."))
+            return result
 
-        tools = {
-            "web_search": web_search,
-            "calculate": calculate,
-            "fetch_url_content": fetch_url_content,
-            "get_current_datetime": get_current_datetime,
-        }
-
-        if tool_name in tools:
+        builtin_tools = {"web_search", "calculate", "fetch_url_content", "get_current_datetime"}
+        if tool_name in builtin_tools:
             try:
-                result = tools[tool_name].invoke(params)
+                from . import external_tools
+
+                result = getattr(external_tools, tool_name).invoke(params)
                 if isinstance(result, dict) and (
                     result.get("status") == "error" or result.get("error")
                 ):
@@ -405,7 +447,9 @@ class VisualWorkflowExecutor:
 
         from api_integrations.registry import IntegrationToolRegistry
 
-        result = IntegrationToolRegistry.execute(tool_name, params, user=self.user)
+        result = IntegrationToolRegistry.execute(tool_name, params, user=self.user, run_id=self.context.get("run_id"), node_id=node_id)
+        if result.get("status") == "awaiting_approval":
+            return result
         if result.get("status") != "success":
             raise WorkflowExecutionError(
                 result.get("message") or f"Integration tool '{tool_name}' failed."

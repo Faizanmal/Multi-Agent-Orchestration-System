@@ -120,7 +120,7 @@ def track_request_metrics(func):
         start_time = time.time()
 
         # Get endpoint name
-        endpoint = request.path
+        endpoint = _route_label(request)
         method = request.method
 
         try:
@@ -187,6 +187,7 @@ def track_groq_call(model: str):
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
+            model_bucket = _model_bucket(model)
             start_time = time.time()
             status = "success"
 
@@ -197,11 +198,11 @@ def track_groq_call(model: str):
                 if isinstance(result, dict) and "usage" in result:
                     usage = result["usage"]
                     if "prompt_tokens" in usage:
-                        groq_tokens_used.labels(model=model, type="prompt").inc(
+                        groq_tokens_used.labels(model=model_bucket, type="prompt").inc(
                             usage["prompt_tokens"]
                         )
                     if "completion_tokens" in usage:
-                        groq_tokens_used.labels(model=model, type="completion").inc(
+                        groq_tokens_used.labels(model=model_bucket, type="completion").inc(
                             usage["completion_tokens"]
                         )
 
@@ -215,13 +216,25 @@ def track_groq_call(model: str):
             finally:
                 duration = time.time() - start_time
 
-                groq_api_calls_total.labels(model=model, status=status).inc()
+                groq_api_calls_total.labels(model=model_bucket, status=status).inc()
 
-                groq_api_latency_seconds.labels(model=model).observe(duration)
+                groq_api_latency_seconds.labels(model=model_bucket).observe(duration)
 
         return wrapper
 
     return decorator
+
+
+def _route_label(request):
+    match = getattr(request, "resolver_match", None)
+    return getattr(match, "route", None) or "unmatched"
+
+
+def _model_bucket(model):
+    """Only the configured default model is a metric label; custom values collapse."""
+    from django.conf import settings
+
+    return "configured" if str(model) == str(settings.GROQ_CONFIG.get("MODEL", "")) else "other"
 
 
 def track_cache_access(cache_type: str = "default"):

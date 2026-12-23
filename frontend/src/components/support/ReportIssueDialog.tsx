@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from 'react';
+import { getAccessToken } from '@/lib/access-token';
 import {
   Dialog,
   DialogContent,
@@ -55,9 +56,7 @@ export function ReportIssueDialog() {
     setSubmitting(true);
     try {
       const token =
-        localStorage.getItem('access_token') ||
-        localStorage.getItem('auth_token') ||
-        localStorage.getItem('token');
+        getAccessToken();
 
       const response = await fetch(`${API_BASE}/api/feedback/feedback/`, {
         method: 'POST',

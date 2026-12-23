@@ -1,0 +1,26 @@
+{
+  "workflow_kind": "document_intake_invoice_v1",
+  "version": 1,
+  "title": "Review and export an invoice",
+  "description": "Upload or use a synthetic invoice, validate and extract locally, review every proposed field, then create a read-only mock export receipt.",
+  "schema": {
+    "type": "object",
+    "required": ["vendor", "invoice_number", "invoice_date", "total", "line_items"],
+    "properties": {
+      "vendor": {"type": ["string", "null"]},
+      "invoice_number": {"type": ["string", "null"]},
+      "invoice_date": {"type": ["string", "null"]},
+      "total": {"type": ["string", "null"]},
+      "line_items": {"type": "array", "items": {"type": "object", "required": ["description", "amount"]}}
+    }
+  },
+  "steps": [
+    {"id": "intake", "type": "document_intake", "retry": "idempotent_upload"},
+    {"id": "validation", "type": "file_validation", "limits": {"bytes": 20971520, "pages": 200}},
+    {"id": "ocr_parse", "type": "ocr_parse", "provider": "local_tesseract_pypdfium2"},
+    {"id": "extract", "type": "structured_extract", "schema": "invoice.v1", "external_ai": false},
+    {"id": "quality", "type": "schema_quality_validation"},
+    {"id": "review", "type": "human_review", "required": true},
+    {"id": "export", "type": "mock_read_only_export", "connector_write": false}
+  ]
+}

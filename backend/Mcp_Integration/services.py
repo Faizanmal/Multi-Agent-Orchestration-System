@@ -8,6 +8,8 @@ from typing import Any
 class MCPToolRegistry:
     """Registry for managing available MCP tools."""
 
+    ENABLED_OPERATIONS = frozenset({"calculator", "web_search"})
+
     def __init__(self):
         self.tools = {
             "file_system": {
@@ -30,7 +32,7 @@ class MCPToolRegistry:
                 "category": "search",
                 "parameters_schema": {
                     "query": {"type": "string"},
-                    "max_results": {"type": "integer", "default": 10},
+                    "max_results": {"type": "integer", "default": 5},
                 },
                 "capabilities": ["web_search", "information_retrieval"],
             },
@@ -90,10 +92,12 @@ class MCPToolRegistry:
 
     def get_available_tools(self) -> list[dict]:
         """Get list of all available tools."""
-        return list(self.tools.values())
+        return [self.tools[name] for name in sorted(self.ENABLED_OPERATIONS)]
 
     def get_tool(self, tool_name: str) -> dict | None:
         """Get specific tool by name."""
+        if tool_name not in self.ENABLED_OPERATIONS:
+            return None
         return self.tools.get(tool_name)
 
     def get_tools_by_category(self, category: str) -> list[dict]:
@@ -121,11 +125,19 @@ class MCPService:
         start_time = time.time()
 
         try:
+            # This hard-coded server allowlist is authoritative; descriptions,
+            # manifests, session context and agent prompts cannot grant execution.
+            if tool_name not in {"calculator", "web_search"}:
+                return {
+                    "success": False,
+                    "error": "Tool operation is not enabled by server policy.",
+                    "execution_time": time.time() - start_time,
+                }
             tool_config = self.registry.get_tool(tool_name)
             if not tool_config:
                 return {
                     "success": False,
-                    "error": f"Tool {tool_name} not found",
+                    "error": "Tool is not available.",
                     "execution_time": time.time() - start_time,
                 }
 
@@ -141,6 +153,18 @@ class MCPService:
 
             # Execute tool based on type
             result = self._execute_tool_implementation(tool_name, parameters)
+            import json
+
+            if (
+                len(json.dumps(result, ensure_ascii=False, default=str).encode("utf-8"))
+                > 256_000
+            ):
+                return {
+                    "success": False,
+                    "error": "Tool output exceeded the response limit.",
+                    "execution_time": time.time() - start_time,
+                    "tool_name": tool_name,
+                }
 
             execution_time = time.time() - start_time
 
@@ -152,10 +176,10 @@ class MCPService:
                 "session_id": session_id,
             }
 
-        except Exception as e:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return {
                 "success": False,
-                "error": str(e),
+                "error": "Tool execution failed.",
                 "execution_time": time.time() - start_time,
                 "tool_name": tool_name,
                 "session_id": session_id,
@@ -165,6 +189,10 @@ class MCPService:
         self, tools_config: list[dict], session_id: str | None = None
     ) -> list[dict]:
         """Execute multiple tools sequentially."""
+        if not isinstance(tools_config, list) or len(tools_config) > 10:
+            return [
+                {"success": False, "error": "Tool batch exceeds the request limit."}
+            ]
         results = []
 
         for tool_config in tools_config:
@@ -184,6 +212,10 @@ class MCPService:
         self, tools_config: list[dict], session_id: str | None = None
     ) -> list[dict]:
         """Execute multiple tools in parallel."""
+        if not isinstance(tools_config, list) or len(tools_config) > 5:
+            return [
+                {"success": False, "error": "Tool batch exceeds the request limit."}
+            ]
         futures = []
 
         for tool_config in tools_config:
@@ -200,8 +232,14 @@ class MCPService:
             try:
                 result = future.result()
                 results.append(result)
-            except Exception as e:  # noqa: BLE001
-                results.append({"success": False, "error": str(e), "execution_time": 0})
+            except Exception:  # noqa: BLE001
+                results.append(
+                    {
+                        "success": False,
+                        "error": "Tool execution failed.",
+                        "execution_time": 0,
+                    }
+                )
 
         return results
 
@@ -249,24 +287,50 @@ class MCPService:
     def execute_tool_with_context(
         self, tool_name: str, parameters: dict, context: dict
     ) -> dict:
-        """Execute tool with additional context (agent memory, session data)."""
-        # Enhance parameters with context
-        enhanced_parameters = parameters.copy()
-        enhanced_parameters["_context"] = context
-
-        return self.execute_tool(tool_name, enhanced_parameters)
+        """Context is data, never authority or an executable tool argument."""
+        del context
+        return self.execute_tool(tool_name, parameters)
 
     def _validate_parameters(self, parameters: dict, schema: dict) -> bool:
-        """Basic parameter validation against schema."""
-        # This is a simplified validation - in production, use jsonschema library
-        for param_name, param_config in schema.items():
-            if param_name.startswith("_"):  # Skip internal parameters
-                continue
+        """Validate exact argument names, primitive types, bounds and enums."""
+        if not isinstance(parameters, dict) or len(parameters) > 8:
+            return False
+        import json
 
-            if param_config.get("required", True) and param_name not in parameters:
+        try:
+            if len(json.dumps(parameters, ensure_ascii=False).encode("utf-8")) > 64_000:
                 return False
-
-        return True
+        except (TypeError, ValueError):
+            return False
+        if set(parameters) - set(schema):
+            return False
+        for param_name, param_config in schema.items():
+            if (
+                param_config.get("required", "default" not in param_config)
+                and param_name not in parameters
+            ):
+                return False
+            if param_name not in parameters:
+                continue
+            value = parameters[param_name]
+            expected = param_config.get("type")
+            if expected == "string" and (
+                not isinstance(value, str) or len(value) > 2000
+            ):
+                return False
+            if expected == "integer" and (
+                not isinstance(value, int) or isinstance(value, bool)
+            ):
+                return False
+            if expected == "object" and not isinstance(value, dict):
+                return False
+            if "enum" in param_config and value not in param_config["enum"]:
+                return False
+        if "precision" in parameters and not 0 <= parameters["precision"] <= 12:
+            return False
+        return not (
+            "max_results" in parameters and not 1 <= parameters["max_results"] <= 5
+        )
 
     def _execute_tool_implementation(self, tool_name: str, parameters: dict) -> Any:
         """Execute the actual tool implementation."""
@@ -276,6 +340,8 @@ class MCPService:
             precision = parameters.get("precision", 6)
 
             try:
+                if len(expression) > 512 or "**" in expression:
+                    return {"error": "Calculation exceeds arithmetic limits."}
                 import ast
                 import operator
 
@@ -285,7 +351,6 @@ class MCPService:
                         ast.Sub: operator.sub,
                         ast.Mult: operator.mul,
                         ast.Div: operator.truediv,
-                        ast.Pow: operator.pow,
                         ast.USub: operator.neg,
                     }
 
@@ -315,50 +380,27 @@ class MCPService:
                 return {"error": f"Calculation error: {e!s}"}
 
         elif tool_name == "file_system":
-            operation = parameters.get("operation")
-            path = parameters.get("path", "")
-
-            if operation == "list":
-                import os
-
-                try:
-                    files = os.listdir(path if path else ".")
-                    return {"files": files, "path": path}
-                except Exception as e:  # noqa: BLE001
-                    return {"error": f"File system error: {e!s}"}
-            elif operation == "read":
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        return {"content": f.read(), "path": path}
-                except Exception as e:  # noqa: BLE001
-                    return {"error": f"File system error: {e!s}"}
-            elif operation == "write":
-                try:
-                    content = parameters.get("content", "")
-                    with open(path, "w", encoding="utf-8") as f:
-                        f.write(content)
-                    return {"message": "File written successfully", "path": path}
-                except Exception as e:  # noqa: BLE001
-                    return {"error": f"File system error: {e!s}"}
-
-            return {"error": f"Unsupported file system operation: {operation}"}
+            return {
+                "error": "File system tools are disabled until a sandboxed executor is configured."
+            }
 
         elif tool_name == "web_search":
             query = parameters.get("query", "")
             try:
                 import json
                 import urllib.parse
-                import urllib.request
 
-                # Use Wikipedia API as a reliable, keyless search alternative
+                from security.egress import safe_fetch
+
                 url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote(query)}&utf8=&format=json"
-                req = urllib.request.Request(
-                    url,
-                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                status_code, _, body, _ = safe_fetch(
+                    url, allowlist={"en.wikipedia.org"}, max_bytes=256_000, timeout=5
                 )
-
-                with urllib.request.urlopen(req, timeout=10) as response:
-                    data = json.loads(response.read().decode())
+                if status_code != 200:
+                    return {
+                        "error": "Search provider returned an unsuccessful response."
+                    }
+                data = json.loads(body)
 
                 results = []
                 for item in data.get("query", {}).get("search", [])[
@@ -373,8 +415,8 @@ class MCPService:
                     )
 
                 return {"query": query, "results": results}
-            except Exception as e:  # noqa: BLE001
-                return {"error": f"Search failed: {e!s}"}
+            except Exception:  # noqa: BLE001
+                return {"error": "Search denied or failed by outbound policy."}
 
         elif tool_name == "database":
             return {

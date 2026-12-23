@@ -40,12 +40,18 @@ RUN mkdir -p /app/media /app/staticfiles /app/logs \
 ENV DEBUG=False \
     SECRET_KEY=build-time-only-secret-key-not-used-at-runtime-60chars \
     ALLOWED_HOSTS=localhost \
-    REDIS_URL=redis://127.0.0.1:6379/0 \
+    REDIS_URL=redis://host.docker.internal:6382/0 \
     DATABASE_URL=sqlite:///build.sqlite3 \
     LOG_TO_FILE=False \
     SECURE_SSL_REDIRECT=False
 
 RUN python manage.py collectstatic --noinput --clear
+
+# Application code and document processing run as a non-root user. Cloud Run
+# still multiplexes tenants in one service instance; this is not a code sandbox.
+RUN groupadd --system app && useradd --system --gid app --home-dir /app app \
+    && chown -R app:app /app
+USER app
 
 EXPOSE 8000
 

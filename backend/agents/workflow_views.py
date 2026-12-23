@@ -1,5 +1,3 @@
-from datetime import UTC
-
 # backend/agents/workflow_views.py
 """
 API Views for Workflow Management
@@ -8,6 +6,7 @@ Provides endpoints for creating, executing, and monitoring workflows
 
 import asyncio
 import logging
+import uuid
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
@@ -38,6 +37,42 @@ class WorkflowViewSet(viewsets.ViewSet):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.orchestrator = WorkflowOrchestrator()
+
+    def _admit_workspace_run(self, request, source):
+        from authentication.models import WorkspaceMembership
+        from billing.usage import QuotaExceeded, admit_usage
+
+        if not getattr(request.user, "is_authenticated", False):
+            return None, None, Response({"error": "Authentication required to start a metered run."}, status=status.HTTP_401_UNAUTHORIZED)
+        workspace_id = request.headers.get("X-Workspace-ID")
+        memberships = WorkspaceMembership.objects.filter(user=request.user, role__in=("admin", "member"))
+        if not workspace_id:
+            candidates = list(memberships.values_list("workspace_id", flat=True)[:2])
+            workspace_id = candidates[0] if len(candidates) == 1 else None
+        if not workspace_id or not memberships.filter(workspace_id=workspace_id).exists():
+            return None, None, Response({"error": "Select an authorized workspace before starting a run."}, status=status.HTTP_400_BAD_REQUEST)
+        key = request.headers.get("Idempotency-Key", "")
+        if not key or len(key) > 200:
+            return None, None, Response({"error": "A unique Idempotency-Key header is required."}, status=status.HTTP_400_BAD_REQUEST)
+        run_id = uuid.uuid4()
+        try:
+            result = admit_usage(workspace_id, "runs", event_key=f"{source}:{key}", run_id=run_id, source=source)
+        except QuotaExceeded as exc:
+            return None, None, Response({"error": "Usage limit reached", "metric": exc.metric, "used": exc.used, "limit": exc.limit}, status=status.HTTP_402_PAYMENT_REQUIRED)
+        if result.duplicate:
+            return None, None, Response({"error": "This run request was already admitted."}, status=status.HTTP_409_CONFLICT)
+        return workspace_id, run_id, None
+
+    async def _execute_scoped(self, workspace_id, run_id, workflow_id, input_data, user_id, session_id):
+        from billing.context import billing_scope
+        with billing_scope(workspace_id, run_id):
+            return await self.orchestrator.execute_workflow(
+                workflow_id=workflow_id,
+                input_data=input_data,
+                user_id=user_id,
+                session_id=session_id,
+                callback=self._create_progress_callback(session_id),
+            )
 
     @action(detail=False, methods=["get"])
     def templates(self, request):
@@ -159,19 +194,19 @@ class WorkflowViewSet(viewsets.ViewSet):
                     status=status.HTTP_404_NOT_FOUND,
                 )
 
+            workspace_id, run_id, denial = self._admit_workspace_run(request, "legacy-agent-sync-run")
+            if denial:
+                return denial
+
             # Get user ID
             user_id = request.user.id if request.user.is_authenticated else 1
 
             # Execute workflow asynchronously
-            result = asyncio.run(
-                self.orchestrator.execute_workflow(
-                    workflow_id=workflow_id,
-                    input_data=input_data,
-                    user_id=user_id,
-                    session_id=session_id,
-                    callback=self._create_progress_callback(session_id),
-                )
-            )
+            try:
+                result = asyncio.run(self._execute_scoped(workspace_id, run_id, workflow_id, input_data, user_id, session_id))
+            finally:
+                from billing.usage import release_run
+                release_run(workspace_id, run_id)
 
             return Response(result, status=status.HTTP_200_OK)
 
@@ -215,13 +250,15 @@ class WorkflowViewSet(viewsets.ViewSet):
                     status=status.HTTP_404_NOT_FOUND,
                 )
 
+            workspace_id, run_id, denial = self._admit_workspace_run(request, "legacy-agent-async-run")
+            if denial:
+                return denial
+
             # Get user ID
             user_id = request.user.id if request.user.is_authenticated else 1
 
             # Generate execution ID
-            from datetime import datetime
-
-            execution_id = f"{workflow_id}_{int(datetime.now(UTC).timestamp())}"
+            execution_id = str(run_id)
 
             # Start workflow in background
             # In production, you'd use Celery or similar
@@ -229,21 +266,21 @@ class WorkflowViewSet(viewsets.ViewSet):
 
             def run_workflow():
                 try:
-                    asyncio.run(
-                        self.orchestrator.execute_workflow(
-                            workflow_id=workflow_id,
-                            input_data=input_data,
-                            user_id=user_id,
-                            session_id=session_id,
-                            callback=self._create_progress_callback(session_id),
-                        )
-                    )
+                    asyncio.run(self._execute_scoped(workspace_id, run_id, workflow_id, input_data, user_id, session_id))
                 except Exception as e:  # noqa: BLE001
-                    logger.error(f"Background workflow execution failed: {e}")
+                    logger.error("Background workflow execution failed (%s)", type(e).__name__)
+                finally:
+                    from billing.usage import release_run
+                    release_run(workspace_id, run_id)
 
             thread = threading.Thread(target=run_workflow)
             thread.daemon = True
-            thread.start()
+            try:
+                thread.start()
+            except Exception:
+                from billing.usage import release_run
+                release_run(workspace_id, run_id)
+                raise
 
             return Response(
                 {
@@ -366,18 +403,19 @@ class WorkflowViewSet(viewsets.ViewSet):
             workflow_id = workflow_config["workflow_id"]
             input_data = workflow_config["input_transform"](user_input)
 
+            workspace_id, run_id, denial = self._admit_workspace_run(request, "quick-start")
+            if denial:
+                return denial
+
             # Get user ID
             user_id = request.user.id if request.user.is_authenticated else 1
 
             # Execute workflow
-            result = asyncio.run(
-                self.orchestrator.execute_workflow(
-                    workflow_id=workflow_id,
-                    input_data=input_data,
-                    user_id=user_id,
-                    session_id=None,
-                )
-            )
+            try:
+                result = asyncio.run(self._execute_scoped(workspace_id, run_id, workflow_id, input_data, user_id, None))
+            finally:
+                from billing.usage import release_run
+                release_run(workspace_id, run_id)
 
             return Response(
                 {"use_case": use_case, "workflow_id": workflow_id, "result": result},

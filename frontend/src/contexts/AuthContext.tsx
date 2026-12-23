@@ -9,6 +9,7 @@ import React, {
   useRef,
 } from 'react';
 import { jwtDecode } from 'jwt-decode';
+import { getAccessToken, setAccessToken } from '@/lib/access-token';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -87,7 +88,7 @@ interface AuthContextType extends AuthState {
   revokeSession: (sessionId: string) => Promise<boolean>;
   hasPermission: (permission: string) => boolean;
   hasRole: (role: string) => boolean;
-  handleOAuthCallback: (access: string, refresh: string) => Promise<void>;
+  handleOAuthCallback: (access: string) => Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -100,38 +101,41 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 const AUTH_BASE = `${API_BASE}/api/auth`;
 const AUTH_FETCH_TIMEOUT_MS = 20_000;
 
-const TOKEN_KEY = 'access_token';
-const REFRESH_KEY = 'refresh_token';
+const AUTH_TRANSPORT_HEADER = 'X-Auth-Transport';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function storeTokens(access: string, refresh?: string) {
+function storeTokens(access: string) {
+  setAccessToken(access);
+  clearLegacyTokens();
+}
+
+function clearLegacyTokens() {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(TOKEN_KEY, access);
-  localStorage.setItem('auth_token', access); // legacy api client key
-  if (refresh) localStorage.setItem(REFRESH_KEY, refresh);
+  // Remove credentials left by older releases during the migration.
+  for (const key of ['access_token', 'auth_token', 'token', 'refresh_token', 'refreshToken']) {
+    localStorage.removeItem(key);
+  }
 }
 
 function clearTokens() {
-  if (typeof window === 'undefined') return;
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(REFRESH_KEY);
-  // Clear legacy token keys used by older clients
-  localStorage.removeItem('auth_token');
-  localStorage.removeItem('token');
-  localStorage.removeItem('refreshToken');
+  setAccessToken(null);
+  clearLegacyTokens();
 }
 
 function getStoredToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem(TOKEN_KEY);
+  return getAccessToken();
 }
 
-function getStoredRefresh(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem(REFRESH_KEY);
+function discardLegacyTokenKeys() {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem('auth_token');
+  localStorage.removeItem('token');
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('refresh_token');
+  localStorage.removeItem('refreshToken');
 }
 
 function isTokenExpired(token: string): boolean {
@@ -155,12 +159,14 @@ async function apiFetch(
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
+  if (url.startsWith(AUTH_BASE)) headers[AUTH_TRANSPORT_HEADER] = 'cookie';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AUTH_FETCH_TIMEOUT_MS);
   try {
     return await fetch(url, {
       ...options,
       headers,
+      credentials: 'include',
       signal: options.signal ?? controller.signal,
     });
   } finally {
@@ -183,6 +189,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshPromiseRef = useRef<Promise<boolean> | null>(null);
 
   // ---------- internal helpers ----------
 
@@ -213,34 +220,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // ---------- token refresh ----------
 
   async function refreshTokens(): Promise<boolean> {
-      const rawRefresh = getStoredRefresh();
-      if (!rawRefresh) {
-        setUnauthenticated();
-        return false;
-      }
-
+    if (refreshPromiseRef.current) return refreshPromiseRef.current;
+    const refresh = (async () => {
       try {
         const resp = await apiFetch(`${AUTH_BASE}/refresh/`, {
           method: 'POST',
-          body: JSON.stringify({ refresh_token: rawRefresh }),
+          body: JSON.stringify({}),
         });
-
         if (!resp.ok) {
           setUnauthenticated();
           return false;
         }
-
         const data = await resp.json();
-        storeTokens(data.access_token, data.refresh_token);
-        if (data.user) {
-          setAuthenticated(data.user, data.access_token, data.expires_in);
-        }
+        if (!data.access_token) throw new Error('Refresh response did not include an access token.');
+        storeTokens(data.access_token);
+        if (data.user) setAuthenticated(data.user, data.access_token, data.expires_in);
         return true;
       } catch {
         setUnauthenticated();
         return false;
+      } finally {
+        refreshPromiseRef.current = null;
       }
-    };
+    })();
+    refreshPromiseRef.current = refresh;
+    return refresh;
+  }
 
   // ---------- fetch profile ----------
 
@@ -259,8 +264,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const init = async () => {
       try {
+        discardLegacyTokenKeys();
         const access = getStoredToken();
         if (!access) {
+          await refreshTokens();
           setState(prev => ({ ...prev, isLoading: false }));
           return;
         }
@@ -303,7 +310,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const data = await resp.json();
-      storeTokens(data.access_token, data.refresh_token);
+      storeTokens(data.access_token);
       setAuthenticated(data.user, data.access_token, data.expires_in);
       return true;
     } catch (err) {
@@ -326,7 +333,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const data = await resp.json();
-      storeTokens(data.access_token, data.refresh_token);
+      storeTokens(data.access_token);
       setAuthenticated(data.user, data.access_token, data.expires_in);
       try {
         const { trackEvent } = await import('@/lib/analytics');
@@ -342,11 +349,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [setAuthenticated]);
 
   const logout = useCallback(async (): Promise<void> => {
-    const rawRefresh = getStoredRefresh();
     if (state.accessToken) {
       await apiFetch(
         `${AUTH_BASE}/logout-current/`,
-        { method: 'POST', body: JSON.stringify({ refresh_token: rawRefresh || '' }) },
+        { method: 'POST', body: JSON.stringify({}) },
         state.accessToken,
       ).catch(() => {});
     }
@@ -401,7 +407,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error(err.error || 'Firebase login failed');
       }
       const data = await resp.json();
-      storeTokens(data.access_token, data.refresh_token);
+      storeTokens(data.access_token);
       setAuthenticated(data.user, data.access_token, data.expires_in);
       return true;
     } catch (err) {
@@ -411,8 +417,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [setAuthenticated]);
 
   // Called after OAuth callback completes and URL has tokens
-  const handleOAuthCallback = useCallback(async (access: string, refresh: string): Promise<void> => {
-    storeTokens(access, refresh);
+  const handleOAuthCallback = useCallback(async (access: string): Promise<void> => {
+    storeTokens(access);
     const user = await fetchProfile(access);
     if (user) {
       setAuthenticated(user, access);

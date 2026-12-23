@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Send, Loader2, User, Bot } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import { SafeMarkdown } from '@/components/chat/SafeMarkdown';
 import remarkGfm from 'remark-gfm';
 import { CodeHighlighter } from '@/components/chat/CodeHighlighter';
 import { toast } from 'sonner';
@@ -216,7 +216,7 @@ export function ChatInterface({ sessionId, agentId }: ChatInterfaceProps) {
                 <div className="flex-1 space-y-2">
                   <div className="prose max-w-none prose-sm dark:prose-invert">
                     {message.role === 'assistant' ? (
-                      <ReactMarkdown
+                      <SafeMarkdown
                         remarkPlugins={[remarkGfm]}
                         components={{
                           code: ({ className, children, ...props }) => {
@@ -251,7 +251,7 @@ export function ChatInterface({ sessionId, agentId }: ChatInterfaceProps) {
                         }}
                       >
                         {message.content || (message.isStreaming ? '…' : '')}
-                      </ReactMarkdown>
+                      </SafeMarkdown>
                     ) : (
                       <p className="whitespace-pre-wrap">{message.content}</p>
                     )}

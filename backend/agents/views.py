@@ -46,7 +46,7 @@ from .services.groq_service import GroqService
 from .services.multimodal_processor import MultiModalProcessor
 from .services.performance_tracker import PerformanceTracker
 from .services.workflow_engine import WorkflowEngine
-from .tasks import execute_agent_task
+from .tasks import dispatch_pending_agent_tasks, execute_agent_task
 
 logger = logging.getLogger(__name__)
 
@@ -337,6 +337,15 @@ class TaskViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         task = serializer.instance
         next_status = serializer.validated_data.get("status", task.status)
+        if task.effect_reconciliation_required and next_status in {
+            TaskStatus.PENDING,
+            TaskStatus.IN_PROGRESS,
+        }:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({
+                "status": "This task requires operator effect reconciliation before it can be retried."
+            })
         now = timezone.now()
         lifecycle = {}
 
@@ -389,26 +398,45 @@ class TaskViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            task.status = TaskStatus.IN_PROGRESS
-            task.started_at = timezone.now()
+            workspace_id = getattr(task.session, "workspace_id", None)
+            if workspace_id:
+                from django.conf import settings
+                from authentication.models import Workspace
+
+                pending_limit = settings.MAX_PENDING_AGENT_TASKS_PER_WORKSPACE
+                # Serialize all admissions for this tenant on the workspace row
+                # so concurrent requests cannot race above the configured cap.
+                Workspace.objects.select_for_update().only("pk").get(pk=workspace_id)
+                pending_count = Task.objects.filter(
+                    session__workspace_id=workspace_id,
+                    status__in=(TaskStatus.PENDING, TaskStatus.IN_PROGRESS),
+                ).count()
+                if pending_count > pending_limit:
+                    return Response(
+                        {"error": "Workspace task queue is at capacity. Retry after active work completes."},
+                        status=status.HTTP_429_TOO_MANY_REQUESTS,
+                        headers={"Retry-After": "10"},
+                    )
+
             task.completed_at = None
             task.actual_duration = None
-            task.save(
-                update_fields=[
-                    "status",
-                    "started_at",
-                    "completed_at",
-                    "actual_duration",
-                ]
-            )
-            try:
-                execute_agent_task.delay(str(task.id))
-            except Exception:
-                logger.exception("Could not queue task %s", task.id)
-                task.status = TaskStatus.PENDING
-                task.started_at = None
+            task.save(update_fields=["completed_at", "actual_duration"])
+            if workspace_id:
+                # Persist admission first; beat will recover dispatch after broker
+                # outages and the per-workspace cursor enforces round-robin order.
+                transaction.on_commit(lambda: dispatch_pending_agent_tasks.delay())
+            else:
+                task.status = TaskStatus.IN_PROGRESS
+                task.started_at = timezone.now()
                 task.save(update_fields=["status", "started_at"])
-                queue_error = True
+                try:
+                    execute_agent_task.delay(str(task.id))
+                except Exception:
+                    logger.exception("Could not queue task %s", task.id)
+                    task.status = TaskStatus.PENDING
+                    task.started_at = None
+                    task.save(update_fields=["status", "started_at"])
+                    queue_error = True
 
         if queue_error:
             return Response(
@@ -1201,6 +1229,28 @@ class WorkflowViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        from authentication.models import WorkspaceMembership
+        from billing.context import billing_scope
+        from billing.usage import QuotaExceeded, admit_usage, release_run
+
+        workspace_id = request.headers.get("X-Workspace-ID")
+        memberships = WorkspaceMembership.objects.filter(user=request.user, role__in=("admin", "member"))
+        if not workspace_id:
+            candidates = list(memberships.values_list("workspace_id", flat=True)[:2])
+            workspace_id = candidates[0] if len(candidates) == 1 else None
+        if not workspace_id or not memberships.filter(workspace_id=workspace_id).exists():
+            return Response({"error": "Select an authorized workspace before starting a run."}, status=status.HTTP_400_BAD_REQUEST)
+        idempotency_key = request.headers.get("Idempotency-Key", "")
+        if not idempotency_key or len(idempotency_key) > 200:
+            return Response({"error": "A unique Idempotency-Key header is required."}, status=status.HTTP_400_BAD_REQUEST)
+        run_id = uuid.uuid4()
+        try:
+            admission = admit_usage(workspace_id, "runs", event_key=f"agent-run:{idempotency_key}", run_id=run_id, source="agent_workflow")
+        except QuotaExceeded as exc:
+            return Response({"error": "Usage limit reached", "metric": exc.metric, "used": exc.used, "limit": exc.limit}, status=status.HTTP_402_PAYMENT_REQUIRED)
+        if admission.duplicate:
+            return Response({"error": "This run request was already admitted."}, status=status.HTTP_409_CONFLICT)
+
         try:
             if session_id:
                 try:
@@ -1216,15 +1266,16 @@ class WorkflowViewSet(viewsets.ViewSet):
                 )
 
             execution_definition = dict(workflow_definition)
-            execution_definition["id"] = str(uuid.uuid4())
+            execution_definition["id"] = str(run_id)
 
             # Execute workflow asynchronously
-            result = async_to_sync(self.workflow_engine.execute_workflow)(
-                workflow_definition=execution_definition,
-                input_data=input_data,
-                user_id=str(request.user.id),
-                session_id=str(session.id),
-            )
+            with billing_scope(workspace_id, run_id):
+                result = async_to_sync(self.workflow_engine.execute_workflow)(
+                    workflow_definition=execution_definition,
+                    input_data=input_data,
+                    user_id=str(request.user.id),
+                    session_id=str(session.id),
+                )
 
             return Response(result)
 
@@ -1232,6 +1283,8 @@ class WorkflowViewSet(viewsets.ViewSet):
             return Response(
                 {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+        finally:
+            release_run(workspace_id, run_id)
 
     @action(detail=False, methods=["get"])
     def workflow_status(self, request):

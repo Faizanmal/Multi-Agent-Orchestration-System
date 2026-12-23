@@ -92,6 +92,8 @@ interface DisplayTool {
   usageCount: number;
   successRate: number;
   parametersSchema: Record<string, unknown>;
+  riskLevel: string;
+  requiredPermissions: string[];
 }
 
 interface ExecutionHistoryItem {
@@ -130,6 +132,8 @@ function mapTool(tool: MCPTool): DisplayTool {
     usageCount: tool.usage_count ?? 0,
     successRate: tool.success_rate ?? 1,
     parametersSchema: tool.parameters_schema || {},
+    riskLevel: tool.risk_level || "unknown",
+    requiredPermissions: tool.required_permissions || tool.capabilities || [],
   };
 }
 
@@ -516,6 +520,10 @@ export default function MCPPage() {
                         </CardHeader>
                         <CardContent className="pb-4">
                           <p className="text-sm text-muted-foreground mb-4">{tool.description}</p>
+                          <div className="mb-3 flex flex-wrap items-center gap-2">
+                            <Badge variant={tool.riskLevel === 'high' || tool.riskLevel === 'critical_disabled' ? 'destructive' : 'secondary'}>Risk: {tool.riskLevel.replaceAll('_', ' ')}</Badge>
+                            <span className="text-xs text-muted-foreground">Permissions: {tool.requiredPermissions.join(', ') || 'none'}</span>
+                          </div>
 
                           <Collapsible>
                             <CollapsibleTrigger asChild>

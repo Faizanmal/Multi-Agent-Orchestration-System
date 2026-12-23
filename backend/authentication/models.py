@@ -1,7 +1,8 @@
 import uuid
 
 from django.contrib.auth.models import AbstractUser
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
 from django.utils import timezone
 
 
@@ -276,6 +277,7 @@ class OAuthState(models.Model):
     state = models.CharField(max_length=128, unique=True, db_index=True)
     provider = models.CharField(max_length=20, choices=PROVIDER_CHOICES)
     code_verifier = models.CharField(max_length=128, blank=True)
+    nonce = models.CharField(max_length=128, blank=True)
     redirect_uri = models.URLField(blank=True)
     user_id = models.UUIDField(null=True, blank=True)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
@@ -335,6 +337,20 @@ class RefreshToken(models.Model):
         self.save(update_fields=["is_active", "revoked_at", "revoke_reason"])
 
 
+class ImmutableAuditQuerySet(models.QuerySet):
+    def bulk_create(self, objs, **kwargs):
+        raise ValidationError("Audit records must be appended through the audit writer.")
+
+    def update(self, **kwargs):
+        raise ValidationError("Audit records are append-only.")
+
+    def delete(self):
+        raise ValidationError("Audit records are append-only.")
+
+    def bulk_update(self, objs, fields, **kwargs):
+        raise ValidationError("Audit records are append-only.")
+
+
 class AuditLog(models.Model):
     """Immutable audit trail for all authentication events."""
 
@@ -362,6 +378,20 @@ class AuditLog(models.Model):
 
     request_id = models.CharField(max_length=64, blank=True)
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+    # Integrity metadata for the product-wide security/action stream.
+    workspace = models.ForeignKey("Workspace", null=True, blank=True, on_delete=models.SET_NULL, related_name="audit_events")
+    event_type = models.CharField(max_length=100, blank=True, db_index=True)
+    severity = models.CharField(max_length=12, default="info", db_index=True)
+    outcome = models.CharField(max_length=24, default="success")
+    target_type = models.CharField(max_length=100, blank=True)
+    target_id = models.CharField(max_length=128, blank=True)
+    correlation_id = models.CharField(max_length=128, blank=True, db_index=True)
+    actor_ref = models.CharField(max_length=64, blank=True)
+    workspace_ref = models.CharField(max_length=64, blank=True, db_index=True)
+    sequence = models.PositiveBigIntegerField(null=True, blank=True, unique=True)
+    previous_hash = models.CharField(max_length=64, blank=True)
+    integrity_hash = models.CharField(max_length=64, blank=True, db_index=True)
+    objects = ImmutableAuditQuerySet.as_manager()
 
     class Meta:
         ordering = ["-timestamp"]  # noqa: RUF012
@@ -373,6 +403,50 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"[{self.timestamp}] {self.action} – {self.user_email}"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and not getattr(self, "_audit_append_authorized", False):
+            raise ValidationError("Audit records must be appended through the audit writer.")
+        if not self._state.adding and not getattr(self, "_audit_integrity_repair", False):
+            raise ValidationError("Audit records are append-only.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Audit records are append-only.")
+
+
+class ImmutableAuditHeadQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValidationError("Audit chain head is writer-managed.")
+
+    def delete(self):
+        raise ValidationError("Audit chain head cannot be deleted through the application.")
+
+
+class AuditChainHead(models.Model):
+    """Serialized global chain head; the DB transaction lock prevents forks."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    sequence = models.PositiveBigIntegerField(default=0)
+    latest_hash = models.CharField(max_length=64, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    objects = ImmutableAuditHeadQuerySet.as_manager()
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists() and not getattr(self, "_audit_writer", False):
+            raise ValidationError("Audit chain head is writer-managed.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Audit chain head cannot be deleted through the application.")
+
+
+class AuditRetentionPolicy(models.Model):
+    workspace = models.OneToOneField("Workspace", on_delete=models.CASCADE, related_name="audit_retention_policy")
+    retention_days = models.PositiveSmallIntegerField(default=365)
+    legal_hold = models.BooleanField(default=False)
+    updated_by = models.ForeignKey(CustomUser, null=True, on_delete=models.SET_NULL)
+    updated_at = models.DateTimeField(auto_now=True)
 
 
 class BruteForceRecord(models.Model):
@@ -416,6 +490,23 @@ class Workspace(models.Model):
         return self.name
 
 
+class WorkspaceMembershipQuerySet(models.QuerySet):
+    def bulk_create(self, objs, **kwargs):
+        raise ValidationError("Bulk membership creation bypasses seat admission; create memberships individually.")
+
+    def update(self, **kwargs):
+        if "workspace" in kwargs or "workspace_id" in kwargs or "user" in kwargs or "user_id" in kwargs:
+            raise ValidationError("Membership identity changes must use the seat-admitted save path.")
+        if "role" in kwargs:
+            raise ValidationError("Role changes must use the audited membership save path.")
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, **kwargs):
+        if any(field in {"workspace", "workspace_id", "user", "user_id", "role"} for field in fields):
+            raise ValidationError("Membership identity and role changes must use the audited save path.")
+        return super().bulk_update(objs, fields, **kwargs)
+
+
 class WorkspaceMembership(models.Model):
     workspace = models.ForeignKey(
         Workspace, on_delete=models.CASCADE, related_name="memberships"
@@ -428,10 +519,35 @@ class WorkspaceMembership(models.Model):
         choices=[("admin", "Admin"), ("member", "Member"), ("viewer", "Viewer")],
         default="member",
     )
+    analytics_opt_out = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+    objects = WorkspaceMembershipQuerySet.as_manager()
 
     class Meta:
         unique_together = ["workspace", "user"]  # noqa: RUF012
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            from billing.usage import QuotaExceeded, admit_workspace_seat
+
+            try:
+                with transaction.atomic():
+                    Workspace.objects.select_for_update().get(pk=self.workspace_id)
+                    admit_workspace_seat(self.workspace_id, self.pk or uuid.uuid4())
+                    return super().save(*args, **kwargs)
+            except QuotaExceeded as exc:
+                raise ValidationError(str(exc)) from exc
+        previous = type(self).objects.filter(pk=self.pk).values_list("role", flat=True).first()
+        result = super().save(*args, **kwargs)
+        if previous is not None and previous != self.role:
+            from authentication.audit_stream import append_event
+            append_event(event_type="workspace.role_changed", action="workspace_role_changed",
+                         user=getattr(self, "_audit_actor", None), workspace_id=self.workspace_id,
+                         target_type="membership", target_id=self.pk,
+                         metadata={"subject_user_id": str(self.user_id), "before_role": previous,
+                                   "after_role": self.role})
+        return result
 
     def __str__(self):
         return f"{self.user.username} - {self.workspace.name} ({self.role})"

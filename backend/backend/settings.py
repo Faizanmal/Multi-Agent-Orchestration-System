@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from dotenv import load_dotenv
+from kombu import Queue
 
 # Disable TensorFlow backend in transformers/sentence-transformers.
 # Must be set before any of those packages are imported.
@@ -36,6 +37,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # SECURITY WARNING: keep the secret key used in production secret!
 _DEFAULT_DEV_SECRET = "dev-only-insecure-secret-key-change-me-before-launch-50chars"
 SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_DEV_SECRET)
+
+# Integration credential encryption uses a dedicated key or envelope-encryption KMS key.
+# KMS key names follow projects/{project}/locations/{location}/keyRings/{ring}/cryptoKeys/{key}.
+CREDENTIALS_KMS_KEY_NAME = os.getenv("CREDENTIALS_KMS_KEY_NAME", "")
+CREDENTIALS_FERNET_KEY = os.getenv("CREDENTIALS_FERNET_KEY", "")
+CREDENTIALS_FERNET_KEY_ID = os.getenv("CREDENTIALS_FERNET_KEY_ID", "credentials-v1")
+CREDENTIALS_FERNET_KEYS = os.getenv("CREDENTIALS_FERNET_KEYS", "")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv("DEBUG", "False").lower() in ("true", "1", "yes")
@@ -112,6 +120,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "drf_spectacular",
     "rest_framework_simplejwt",
     "corsheaders",
     "channels",
@@ -134,6 +143,7 @@ INSTALLED_APPS = [
     "webhooks",
     "analytics",
     "workflow_builder",
+    "public_api",
     "integrations",
     "feedback",
     "billing",
@@ -411,10 +421,16 @@ CORS_ALLOW_HEADERS = [
     "x-csrftoken",
     "x-requested-with",
     "x-workspace-id",
+    "x-auth-transport",
 ]
+
+# Use SameSite=None only when the browser app and API are on different sites;
+# Secure is still enforced whenever DEBUG=False.
+AUTH_REFRESH_COOKIE_SAMESITE = os.getenv("AUTH_REFRESH_COOKIE_SAMESITE", "Lax")
 
 # Django REST Framework
 REST_FRAMEWORK = {
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "authentication.jwt_auth.JWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
@@ -441,17 +457,28 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "anon": "100/hour",
         "user": "1000/hour",
+        "public_document_demo": "20/hour",
     },
     "DEFAULT_VERSIONING_CLASS": "backend.api_versioning.AdvancedAPIVersioning",
     "DEFAULT_VERSION": "v1",
     "ALLOWED_VERSIONS": ["v1", "v2"],
 }
 
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Multi-Agent Orchestration Public API",
+    "DESCRIPTION": "Versioned workspace API for workflows, durable runs, approvals, artifacts and comparisons. Runs are asynchronous; webhooks contain minimal status only.",
+    "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+    "COMPONENT_SPLIT_REQUEST": True,
+}
+PUBLIC_API_V1_DEPRECATED_AT = os.getenv("PUBLIC_API_V1_DEPRECATED_AT", "")
+PUBLIC_API_V1_SUNSET_AT = os.getenv("PUBLIC_API_V1_SUNSET_AT", "")
+
 # Channels Configuration
 ASGI_APPLICATION = "backend.asgi.application"
 
 # Use Redis channel layer (local redis:// or Upstash rediss://)
-_REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+_REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6382/0")
 _IS_UPSTASH = "upstash.io" in _REDIS_URL or _REDIS_URL.startswith("rediss://")
 CHANNEL_LAYERS = {
     "default": {
@@ -482,8 +509,26 @@ CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 # Prefix keys so broker + results can share Upstash DB 0 safely
 CELERY_TASK_DEFAULT_QUEUE = os.getenv("CELERY_TASK_DEFAULT_QUEUE", "celery")
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_TASK_QUEUES = [
+    Queue(CELERY_TASK_DEFAULT_QUEUE),
+    *[Queue(f"agents_ws_{index}") for index in range(8)],
+]
+AGENT_TASK_QUEUE_SHARDS = 8
+MAX_PENDING_AGENT_TASKS_PER_WORKSPACE = max(1, int(os.getenv("MAX_PENDING_AGENT_TASKS_PER_WORKSPACE", "100")))
+RUN_STUCK_AFTER_SECONDS = max(0, int(os.getenv("RUN_STUCK_AFTER_SECONDS", "0")))
 CELERY_RESULT_BACKEND_TRANSPORT_OPTIONS = {
     "global_keyprefix": "celery-results:",
+}
+CELERY_BEAT_SCHEDULE = {
+    "dispatch-pending-agent-tasks": {
+        "task": "agents.dispatch_pending_tasks",
+        "schedule": 5.0,
+    },
+    "dispatch-pending-public-api-runs": {
+        "task": "public_api.dispatch_pending_runs",
+        "schedule": 5.0,
+    },
 }
 
 # API Keys
@@ -495,6 +540,13 @@ STRIPE_PUBLISHABLE_KEY = os.getenv("STRIPE_PUBLISHABLE_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "whsec_dummy")
 STRIPE_PRICE_PRO = os.getenv("STRIPE_PRICE_PRO", "")
 STRIPE_PRICE_PREMIUM = os.getenv("STRIPE_PRICE_PREMIUM", "")
+BILLING_METERING_ENFORCEMENT = os.getenv("BILLING_METERING_ENFORCEMENT", "true").lower() == "true"
+BILLING_GRACE_PERIOD_DAYS = int(os.getenv("BILLING_GRACE_PERIOD_DAYS", "7"))
+DOCUMENT_WORKFLOW_FERNET_KEYS = os.getenv("DOCUMENT_WORKFLOW_FERNET_KEYS", "")
+REPLAY_FIXTURE_TOOL_ALLOWLIST = [name.strip() for name in os.getenv("REPLAY_FIXTURE_TOOL_ALLOWLIST", "").split(",") if name.strip()]
+DOCUMENT_WORKFLOW_RETENTION_DAYS = int(os.getenv("DOCUMENT_WORKFLOW_RETENTION_DAYS", "30"))
+DOCUMENT_WORKFLOW_ENABLED = os.getenv("DOCUMENT_WORKFLOW_ENABLED", "false").lower() == "true"
+PUBLIC_DOCUMENT_DEMO_ENABLED = os.getenv("PUBLIC_DOCUMENT_DEMO_ENABLED", "true").lower() == "true"
 
 # ---------------------------------------------------------------------------
 # JWT configuration
@@ -629,7 +681,7 @@ if DEBUG:
     }
 else:
     # Use Redis cache for production
-    _redis_url = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+    _redis_url = os.getenv("REDIS_URL", "redis://127.0.0.1:6382/0")
     # Prefer DB 2 for cache if URL has no path db; keep full URL when provided
     _cache_location = os.getenv("REDIS_CACHE_URL", _redis_url)
     CACHES = {
@@ -699,16 +751,11 @@ LOGGING["loggers"]["authentication.audit"] = {
 
 # MCP Configuration
 MCP_CONFIG = {
-    "ENABLED_TOOLS": [
-        "file_system",
-        "web_search",
-        "calculator",
-        "calendar",
-        "email",
-        "database",
-    ],
-    "TOOL_TIMEOUT": 60,
-    "MAX_CONCURRENT_TOOLS": 5,
+    # Operations lacking isolated runtimes or an adapter-specific Action
+    # Gateway are unavailable. Server registry remains the final authority.
+    "ENABLED_TOOLS": ["web_search", "calculator"],
+    "TOOL_TIMEOUT": 5,
+    "MAX_CONCURRENT_TOOLS": 3,
 }
 
 # ---------------------------------------------------------------------------
@@ -729,7 +776,8 @@ if SENTRY_DSN:
             RedisIntegration(),
         ],
         traces_sample_rate=1.0 if DEBUG else 0.2,
-        send_default_pii=True,
+            send_default_pii=False,
+            max_request_body_size="never",
         environment=os.getenv(
             "SENTRY_ENVIRONMENT", "development" if DEBUG else "production"
         ),

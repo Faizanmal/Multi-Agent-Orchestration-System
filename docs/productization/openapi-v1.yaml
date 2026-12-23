@@ -1,0 +1,161 @@
+openapi: 3.1.0
+info:
+  title: Multi-Agent Orchestration Public API
+  version: 1.0.0
+  description: >-
+    Workspace-scoped, capability-limited API. Runs are asynchronous. Webhooks
+    contain minimal status only. This checked-in v1 contract snapshot is
+    served dynamically as OpenAPI JSON at /api/schema/v1/.
+servers:
+  - url: /api/v1
+security:
+  - DeveloperBearer: []
+components:
+  securitySchemes:
+    DeveloperBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: workspace developer key
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+    RunAccepted:
+      type: object
+      required: [id, status, status_url, events_url]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued] }
+        status_url: { type: string }
+        events_url: { type: string }
+    Page:
+      type: object
+      properties:
+        data: { type: array, items: { type: object } }
+        pagination:
+          type: object
+          properties:
+            page: { type: integer }
+            page_size: { type: integer, maximum: 100 }
+            total: { type: integer }
+            next: { type: [integer, "null"] }
+paths:
+  /workflows/:
+    get:
+      operationId: listWorkflows
+      responses:
+        "200": { description: Allowlisted workflows, paginated }
+        "401": { description: Invalid, expired or revoked credential }
+        "403": { description: Required capability missing }
+  /workflows/{workflow_id}/versions/:
+    get:
+      operationId: listWorkflowVersions
+      parameters:
+        - { in: path, name: workflow_id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Immutable version metadata }
+        "404": { description: Workflow unavailable to this key }
+  /runs/:
+    get:
+      operationId: listRuns
+      responses:
+        "200": { description: Authorized workspace runs, paginated }
+    post:
+      operationId: triggerRun
+      parameters:
+        - { in: header, name: Idempotency-Key, required: true, schema: { type: string, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workflow_id]
+              properties:
+                workflow_id: { type: string, format: uuid }
+                input_data: { type: object }
+      responses:
+        "202": { description: Durable run accepted; poll status/events, not immediate completion }
+        "200": { description: Existing idempotent run returned }
+        "402": { description: Workspace quota exceeded }
+        "409": { description: Idempotency key conflicts with an earlier request }
+        "503": { description: Queue unavailable; inspect returned error/run evidence }
+  /runs/{run_id}/:
+    get:
+      operationId: getRun
+      parameters:
+        - { in: path, name: run_id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Sanitized durable run state }
+        "404": { description: Run unavailable to this key }
+  /runs/{run_id}/events/:
+    get:
+      operationId: getRunEvents
+      parameters:
+        - { in: path, name: run_id, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: after, schema: { type: integer, minimum: 0 } }
+        - { in: query, name: page_size, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        "200": { description: Ordered persisted events and authoritative snapshot status }
+  /runs/{run_id}/artifacts/:
+    get:
+      operationId: listRunArtifacts
+      responses:
+        "200": { description: Authorized artifact metadata/checksums; content may be unavailable }
+  /artifacts/{artifact_id}/:
+    get:
+      operationId: getArtifactMetadata
+      responses:
+        "200": { description: Authorized artifact metadata }
+        "404": { description: Artifact unavailable to this key }
+  /runs/compare/:
+    post:
+      operationId: compareRuns
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseline_run_id, candidate_run_id]
+              properties:
+                baseline_run_id: { type: string, format: uuid }
+                candidate_run_id: { type: string, format: uuid }
+      responses:
+        "200": { description: Evidence-labelled proposed-effect comparison }
+        "404": { description: Runs unavailable to this key }
+  /approvals/:
+    get:
+      operationId: listApprovals
+      responses:
+        "200": { description: Workspace approvals; requires reviewer role and scope }
+        "403": { description: Role or scope denied }
+  /approvals/{approval_id}/decide/:
+    post:
+      operationId: decideApproval
+      parameters:
+        - { in: path, name: approval_id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, expected_revision, expected_digest]
+              properties:
+                decision: { type: string, enum: [approve, deny] }
+                expected_revision: { type: integer }
+                expected_digest: { type: string }
+                comment: { type: string }
+                confirm_high_risk: { type: boolean }
+      responses:
+        "200": { description: Updated approval; does not itself execute the external effect }
+        "409": { description: Expired or stale approval/effect digest }
+        "403": { description: Role, assignment or scope denied }
