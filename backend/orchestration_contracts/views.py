@@ -182,7 +182,9 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
             raise PermissionDenied("This approval is assigned to another reviewer.")
         captured_roles = approval.effect.policy_decision.get("approver_roles")
         if captured_roles is not None and membership.role not in captured_roles:
-            raise PermissionDenied("Your role is not an approver for the policy version that proposed this action.")
+            raise PermissionDenied(
+                "Your role is not an approver for the policy version that proposed this action."
+            )
         if approval.effect.requester_id == self.request.user.id:
             raise PermissionDenied(
                 "The requester cannot approve or execute their own effect."
@@ -216,18 +218,22 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
             },
             "run_id": str(effect.run_id),
             "requester": {
-                "id": str(effect.requester_id)
-                if effect.requester_id
-                and effect.requester.workspace_memberships.filter(
-                    workspace_id=approval.workspace_id
-                ).exists()
-                else None,
-                "name": effect.requester.get_full_name()
-                if effect.requester_id
-                and effect.requester.workspace_memberships.filter(
-                    workspace_id=approval.workspace_id
-                ).exists()
-                else "Unknown",
+                "id": (
+                    str(effect.requester_id)
+                    if effect.requester_id
+                    and effect.requester.workspace_memberships.filter(
+                        workspace_id=approval.workspace_id
+                    ).exists()
+                    else None
+                ),
+                "name": (
+                    effect.requester.get_full_name()
+                    if effect.requester_id
+                    and effect.requester.workspace_memberships.filter(
+                        workspace_id=approval.workspace_id
+                    ).exists()
+                    else "Unknown"
+                ),
             },
             "risk": effect.risk_level,
             "deadline": approval.expires_at,
@@ -242,15 +248,15 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
             "proposed_action": _safe(effect.canonical_payload),
             "pre_action_snapshot": _safe(effect.pre_action_snapshot),
             "reason": _safe(effect.reason),
-            "source_artifact_id": str(effect.source_artifact_id)
-            if effect.source_artifact_id
-            else None,
+            "source_artifact_id": (
+                str(effect.source_artifact_id) if effect.source_artifact_id else None
+            ),
             "approval_scope": effect.approval_scope,
             "intent_digest": effect.payload_digest,
             "approval_digest": approval.payload_digest,
-            "assigned_to": str(approval.assigned_to_id)
-            if approval.assigned_to_id
-            else None,
+            "assigned_to": (
+                str(approval.assigned_to_id) if approval.assigned_to_id else None
+            ),
             "comment": _safe(approval.comment),
             "effect_status": effect.status,
         }
@@ -408,21 +414,41 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
             revision=approval.revision,
         )
         from authentication.audit_stream import append_event
+
         append_event(
-            event_type=f"approval.{action_name}", action=f"approval_{action_name}",
-            user=self.request.user, workspace_id=approval.workspace_id,
-            outcome="success", severity="info", target_type="approval",
-            target_id=approval.pk, correlation_id=approval.effect_id,
-            metadata={"approval_id": str(approval.pk), "effect_id": str(approval.effect_id),
-                      "intent_digest": approval.effect.payload_digest,
-                      "policy_version": approval.effect.policy_version, "revision": approval.revision},
+            event_type=f"approval.{action_name}",
+            action=f"approval_{action_name}",
+            user=self.request.user,
+            workspace_id=approval.workspace_id,
+            outcome="success",
+            severity="info",
+            target_type="approval",
+            target_id=approval.pk,
+            correlation_id=approval.effect_id,
+            metadata={
+                "approval_id": str(approval.pk),
+                "effect_id": str(approval.effect_id),
+                "intent_digest": approval.effect.payload_digest,
+                "policy_version": approval.effect.policy_version,
+                "revision": approval.revision,
+            },
         )
         if action_name in {"requested", "approve", "deny", "expired"}:
             try:
                 from public_api.webhook_service import emit_workspace_event
-                emit_workspace_event(approval.workspace_id, "approval.status", approval.pk, approval.status)
+
+                emit_workspace_event(
+                    approval.workspace_id,
+                    "approval.status",
+                    approval.pk,
+                    approval.status,
+                )
             except Exception as exc:  # webhook outbox must not change approval outcome
-                logger.warning("approval_webhook_enqueue_failed approval=%s error=%s", approval.pk, type(exc).__name__)
+                logger.warning(
+                    "approval_webhook_enqueue_failed approval=%s error=%s",
+                    approval.pk,
+                    type(exc).__name__,
+                )
 
     def _lock_pending(self, pk, request):
         approval = get_object_or_404(self.get_queryset().select_for_update(), pk=pk)
@@ -501,8 +527,14 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
             )
         if decision == "approve":
             from .product_control import feature_enabled
+
             if not feature_enabled("policy_gates", approval.workspace_id):
-                return Response({"error": "Approvals are paused by the workspace policy safety switch."}, status=503)
+                return Response(
+                    {
+                        "error": "Approvals are paused by the workspace policy safety switch."
+                    },
+                    status=503,
+                )
         high_risk = approval.effect.risk_level in (
             "high",
             "critical",
@@ -526,9 +558,17 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
         approval.effect.save(update_fields=["status", "updated_at"])
         self._audit(approval, decision, approval.comment)
         from .product_control import record_product_event
-        record_product_event(workspace_id=approval.workspace_id, event_type="approval_resolved",
-            event_key=f"approval_resolved:{approval.pk}:{approval.revision}", actor=request.user,
-            properties={"run_id": str(approval.effect.run_id), "status": approval.status})
+
+        record_product_event(
+            workspace_id=approval.workspace_id,
+            event_type="approval_resolved",
+            event_key=f"approval_resolved:{approval.pk}:{approval.revision}",
+            actor=request.user,
+            properties={
+                "run_id": str(approval.effect.run_id),
+                "status": approval.status,
+            },
+        )
         self._notify(
             approval,
             f"Approval {approval.status}",
@@ -594,7 +634,9 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
 
             def persist_step_event(entry):
                 safe_entry = WorkflowExecutionSerializer._sanitize(entry)
-                append_run_event(run, "step." + str(entry.get("status", "unknown")), safe_entry)
+                append_run_event(
+                    run, "step." + str(entry.get("status", "unknown")), safe_entry
+                )
                 try:
                     started = (
                         datetime.fromisoformat(entry["started_at"])
@@ -650,7 +692,7 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
                 }
                 if run.status == "failed":
                     run.stop_reason = "Workflow failed after the approved action was executed. Review the run event timeline."
-            except Exception as exc:  # noqa: BLE001 - effect already executed; persist resume failure
+            except Exception as exc:
                 run.status = "failed"
                 run.error_message = f"Workflow resume failed after effect execution: {type(exc).__name__}"
                 run.stop_reason = "The approved action executed, but workflow resumption failed. Review the run and effect audit before recovery."
@@ -663,6 +705,7 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
                 None if run.status == "awaiting_approval" else timezone.now()
             )
             from .provenance import scrub as scrub_provenance
+
             run.output_data = scrub_provenance(run.output_data)
             run.error_message = scrub_provenance(run.error_message)
             run.save(
@@ -676,10 +719,14 @@ class ApprovalInboxViewSet(viewsets.ReadOnlyModelViewSet):
             )
             if run.status in ("completed", "failed", "cancelled"):
                 from .provenance import capture_run_manifest
+
                 try:
                     capture_run_manifest(run)
-                except Exception:  # noqa: BLE001 - don't mask an already executed effect
-                    logger.exception("Run provenance capture failed after approval for run %s", run.pk)
+                except Exception:
+                    logger.exception(
+                        "Run provenance capture failed after approval for run %s",
+                        run.pk,
+                    )
         return Response(
             {
                 "status": "verified",

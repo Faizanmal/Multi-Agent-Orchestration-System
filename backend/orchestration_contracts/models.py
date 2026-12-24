@@ -9,8 +9,8 @@ from __future__ import annotations
 import uuid
 
 from django.conf import settings
-from django.db import models, transaction
 from django.core.exceptions import ValidationError
+from django.db import models, transaction
 from django.utils import timezone
 
 from .domain import ApprovalStatus, EffectStatus, ExecutionMode, RunStatus
@@ -37,7 +37,7 @@ class StepAttempt(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ("created_at",)  # noqa: RUF012
+        ordering = ("created_at",)
         constraints = [  # noqa: RUF012
             models.UniqueConstraint(
                 fields=["run", "node_id", "attempt_number"],
@@ -69,11 +69,20 @@ class RunEvent(models.Model):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
             raise ValidationError("Run events are immutable.")
         from .provenance import scrub
+
         self.payload = scrub(self.payload)
-        previous = type(self).objects.filter(run_id=self.run_id).order_by("-sequence").values_list("integrity_hash", flat=True).first() or ""
+        previous = (
+            type(self)
+            .objects.filter(run_id=self.run_id)
+            .order_by("-sequence")
+            .values_list("integrity_hash", flat=True)
+            .first()
+            or ""
+        )
         self.previous_hash = previous
         self.created_at = self.created_at or timezone.now()
         from .provenance import event_hash
+
         self.integrity_hash = event_hash(self, previous)
         return super().save(*args, **kwargs)
 
@@ -81,7 +90,7 @@ class RunEvent(models.Model):
         raise ValidationError("Run events are immutable.")
 
     class Meta:
-        ordering = ("sequence",)  # noqa: RUF012
+        ordering = ("sequence",)
         constraints = [  # noqa: RUF012
             models.UniqueConstraint(
                 fields=["run", "sequence"],
@@ -92,9 +101,18 @@ class RunEvent(models.Model):
 
 class RunManifest(models.Model):
     """Immutable, scrubbed capture of run inputs, outputs and replay dependencies."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="run_manifests")
-    run = models.OneToOneField("workflow_builder.WorkflowExecution", on_delete=models.CASCADE, related_name="manifest")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="run_manifests",
+    )
+    run = models.OneToOneField(
+        "workflow_builder.WorkflowExecution",
+        on_delete=models.CASCADE,
+        related_name="manifest",
+    )
     schema_version = models.PositiveSmallIntegerField(default=1)
     manifest = models.JSONField(default=dict)
     integrity_hash = models.CharField(max_length=64)
@@ -133,7 +151,7 @@ class Artifact(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ("-created_at",)  # noqa: RUF012
+        ordering = ("-created_at",)
 
 
 class EffectIntent(models.Model):
@@ -153,15 +171,25 @@ class EffectIntent(models.Model):
     payload_digest = models.CharField(max_length=64)
     canonical_payload = models.JSONField(default=dict)
     status = models.CharField(max_length=32, default=EffectStatus.PROPOSED)
-    execution_mode = models.CharField(
-        max_length=32, default=ExecutionMode.LIVE
-    )
+    execution_mode = models.CharField(max_length=32, default=ExecutionMode.LIVE)
     idempotency_key = models.CharField(max_length=128)
     provider_receipt = models.JSONField(default=dict, blank=True)
-    requester = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="requested_effect_intents")
+    requester = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="requested_effect_intents",
+    )
     risk_level = models.CharField(max_length=16, default="medium")
     reason = models.TextField(blank=True)
-    source_artifact = models.ForeignKey("orchestration_contracts.Artifact", on_delete=models.SET_NULL, null=True, blank=True, related_name="source_for_effects")
+    source_artifact = models.ForeignKey(
+        "orchestration_contracts.Artifact",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="source_for_effects",
+    )
     pre_action_snapshot = models.JSONField(default=dict, blank=True)
     approval_scope = models.CharField(max_length=32, default="single_intent")
     connection_ref = models.CharField(max_length=128, blank=True)
@@ -172,10 +200,32 @@ class EffectIntent(models.Model):
 
     def save(self, *args, **kwargs):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
-            immutable = ("workspace_id", "run_id", "integration_key", "method", "payload_digest", "canonical_payload", "requester_id", "risk_level", "reason", "source_artifact_id", "pre_action_snapshot", "approval_scope", "connection_ref", "policy_version", "policy_decision", "execution_mode", "idempotency_key")
+            immutable = (
+                "workspace_id",
+                "run_id",
+                "integration_key",
+                "method",
+                "payload_digest",
+                "canonical_payload",
+                "requester_id",
+                "risk_level",
+                "reason",
+                "source_artifact_id",
+                "pre_action_snapshot",
+                "approval_scope",
+                "connection_ref",
+                "policy_version",
+                "policy_decision",
+                "execution_mode",
+                "idempotency_key",
+            )
             original = type(self).objects.only(*immutable).get(pk=self.pk)
-            if any(getattr(original, field) != getattr(self, field) for field in immutable):
-                raise ValidationError("Effect intent identity and payload are immutable; create a new intent for changes.")
+            if any(
+                getattr(original, field) != getattr(self, field) for field in immutable
+            ):
+                raise ValidationError(
+                    "Effect intent identity and payload are immutable; create a new intent for changes."
+                )
         super().save(*args, **kwargs)
 
     class Meta:
@@ -188,7 +238,10 @@ class EffectIntent(models.Model):
 
 
 class Approval(models.Model):
-    STATUS_CHOICES = [(s, s.replace("_", " ").title()) for s in ("pending", "granted", "denied", "expired", "revoked", "consumed")]  # noqa: RUF012
+    STATUS_CHOICES = [
+        (s, s.replace("_", " ").title())
+        for s in ("pending", "granted", "denied", "expired", "revoked", "consumed")
+    ]
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     workspace = models.ForeignKey(
         "authentication.Workspace",
@@ -205,24 +258,41 @@ class Approval(models.Model):
         on_delete=models.CASCADE,
         related_name="orchestration_approvals",
     )
-    status = models.CharField(max_length=32, choices=STATUS_CHOICES, default=ApprovalStatus.PENDING)
+    status = models.CharField(
+        max_length=32, choices=STATUS_CHOICES, default=ApprovalStatus.PENDING
+    )
     payload_digest = models.CharField(max_length=64)
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
-    assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="assigned_approvals")
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_approvals",
+    )
     revision = models.PositiveIntegerField(default=1)
     comment = models.TextField(blank=True)
 
     class Meta:
-        ordering = ("-created_at",)  # noqa: RUF012
+        ordering = ("-created_at",)
 
 
 class ApprovalAudit(models.Model):
     """Append-only decision and assignment trail for an approval intent."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    approval = models.ForeignKey(Approval, on_delete=models.CASCADE, related_name="audit_entries")
-    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="approval_audit_entries")
+    approval = models.ForeignKey(
+        Approval, on_delete=models.CASCADE, related_name="audit_entries"
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approval_audit_entries",
+    )
     action = models.CharField(max_length=32)
     comment = models.TextField(blank=True)
     intent_digest = models.CharField(max_length=64)
@@ -232,7 +302,7 @@ class ApprovalAudit(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ("created_at", "id")  # noqa: RUF012
+        ordering = ("created_at", "id")
 
     def save(self, *args, **kwargs):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
@@ -260,9 +330,7 @@ class Replay(models.Model):
         on_delete=models.PROTECT,
         related_name="replays",
     )
-    execution_mode = models.CharField(
-        max_length=32, default=ExecutionMode.REPLAY
-    )
+    execution_mode = models.CharField(max_length=32, default=ExecutionMode.REPLAY)
     result_manifest = models.JSONField(default=dict, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -276,10 +344,14 @@ class Replay(models.Model):
             from billing.usage import QuotaExceeded, admit_periodic_operation
 
             if self.source_run.workspace_id != self.workspace_id:
-                raise ValidationError("Replay source run must belong to this workspace.")
+                raise ValidationError(
+                    "Replay source run must belong to this workspace."
+                )
             try:
                 with transaction.atomic():
-                    admit_periodic_operation(self.workspace_id, "replays", event_key=f"replay:{self.pk}")
+                    admit_periodic_operation(
+                        self.workspace_id, "replays", event_key=f"replay:{self.pk}"
+                    )
                     return super().save(*args, **kwargs)
             except QuotaExceeded as exc:
                 raise ValidationError(str(exc)) from exc
@@ -287,13 +359,39 @@ class Replay(models.Model):
 
 
 class ReplayJob(models.Model):
-    STATUS = (("queued", "Queued"), ("running", "Running"), ("completed", "Completed"), ("blocked", "Blocked"), ("failed", "Failed"), ("cancelled", "Cancelled"), ("timed_out", "Timed out"))
+    STATUS = (
+        ("queued", "Queued"),
+        ("running", "Running"),
+        ("completed", "Completed"),
+        ("blocked", "Blocked"),
+        ("failed", "Failed"),
+        ("cancelled", "Cancelled"),
+        ("timed_out", "Timed out"),
+    )
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="replay_jobs")
-    source_run = models.ForeignKey("workflow_builder.WorkflowExecution", on_delete=models.PROTECT, related_name="replay_jobs")
-    workflow_version = models.ForeignKey("workflow_builder.WorkflowVersion", on_delete=models.PROTECT, related_name="replay_jobs")
-    replay_run = models.OneToOneField("workflow_builder.WorkflowExecution", on_delete=models.PROTECT, null=True, blank=True, related_name="replay_job")
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="replay_jobs")
+    workspace = models.ForeignKey(
+        "authentication.Workspace", on_delete=models.CASCADE, related_name="replay_jobs"
+    )
+    source_run = models.ForeignKey(
+        "workflow_builder.WorkflowExecution",
+        on_delete=models.PROTECT,
+        related_name="replay_jobs",
+    )
+    workflow_version = models.ForeignKey(
+        "workflow_builder.WorkflowVersion",
+        on_delete=models.PROTECT,
+        related_name="replay_jobs",
+    )
+    replay_run = models.OneToOneField(
+        "workflow_builder.WorkflowExecution",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="replay_job",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="replay_jobs"
+    )
     idempotency_key = models.CharField(max_length=200)
     request_hash = models.CharField(max_length=64)
     status = models.CharField(max_length=16, choices=STATUS, default="queued")
@@ -312,26 +410,60 @@ class ReplayJob(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("workspace", "idempotency_key"), name="uniq_replay_idempotency_workspace")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("workspace", "idempotency_key"),
+                name="uniq_replay_idempotency_workspace",
+            )
+        ]
         ordering = ("-created_at",)
 
     def save(self, *args, **kwargs):
         if self._state.adding:
-            if self.source_run.workspace_id != self.workspace_id or self.workflow_version.workflow_id != self.source_run.workflow_id:
-                raise ValidationError("Replay source, candidate version, and workspace must match.")
+            if (
+                self.source_run.workspace_id != self.workspace_id
+                or self.workflow_version.workflow_id != self.source_run.workflow_id
+            ):
+                raise ValidationError(
+                    "Replay source, candidate version, and workspace must match."
+                )
             from billing.usage import QuotaExceeded, admit_periodic_operation
+
             try:
                 with transaction.atomic():
-                    admit_periodic_operation(self.workspace_id, "replays", event_key=f"replay-job:{self.workspace_id}:{self.idempotency_key}")
+                    admit_periodic_operation(
+                        self.workspace_id,
+                        "replays",
+                        event_key=f"replay-job:{self.workspace_id}:{self.idempotency_key}",
+                    )
                     return super().save(*args, **kwargs)
             except QuotaExceeded as exc:
                 raise ValidationError(str(exc)) from exc
         old = type(self).objects.filter(pk=self.pk).first()
         if old:
-            frozen = ("workspace_id", "source_run_id", "workflow_version_id", "created_by_id", "idempotency_key", "request_hash", "input_snapshot", "input_manifest_hash", "candidate_settings", "encrypted_fixtures", "fixture_expires_at", "timeout_seconds")
+            frozen = (
+                "workspace_id",
+                "source_run_id",
+                "workflow_version_id",
+                "created_by_id",
+                "idempotency_key",
+                "request_hash",
+                "input_snapshot",
+                "input_manifest_hash",
+                "candidate_settings",
+                "encrypted_fixtures",
+                "fixture_expires_at",
+                "timeout_seconds",
+            )
             if any(getattr(old, key) != getattr(self, key) for key in frozen):
                 raise ValidationError("Replay job inputs are immutable.")
-            if old.status in ("completed", "blocked", "failed", "cancelled", "timed_out"):
+            if old.status in (
+                "completed",
+                "blocked",
+                "failed",
+                "cancelled",
+                "timed_out",
+            ):
                 raise ValidationError("Finalized replay jobs are immutable.")
         return super().save(*args, **kwargs)
 
@@ -343,6 +475,7 @@ class ReplayJob(models.Model):
         if not self.encrypted_fixtures:
             return {}
         from workflow_builder.document_workflow import decrypt_payload
+
         return decrypt_payload(bytes(self.encrypted_fixtures))
 
 
@@ -378,7 +511,11 @@ class Comparison(models.Model):
                 raise ValidationError("Compared runs must belong to this workspace.")
             try:
                 with transaction.atomic():
-                    admit_periodic_operation(self.workspace_id, "comparisons", event_key=f"comparison:{self.pk}")
+                    admit_periodic_operation(
+                        self.workspace_id,
+                        "comparisons",
+                        event_key=f"comparison:{self.pk}",
+                    )
                     return super().save(*args, **kwargs)
             except QuotaExceeded as exc:
                 raise ValidationError(str(exc)) from exc
@@ -400,40 +537,76 @@ class RegressionCase(models.Model):
     )
     fixture_payload = models.JSONField(default=dict)
     expected_manifest = models.JSONField(default=dict)
-    workflow = models.ForeignKey("workflow_builder.VisualWorkflow", on_delete=models.CASCADE, related_name="regression_cases")
+    workflow = models.ForeignKey(
+        "workflow_builder.VisualWorkflow",
+        on_delete=models.CASCADE,
+        related_name="regression_cases",
+    )
     case_version = models.PositiveIntegerField(default=1)
     input_payload = models.JSONField(default=dict, blank=True)
     fixtures = models.JSONField(default=dict, blank=True)
     assertions = models.JSONField(default=dict, blank=True)
     effect_allowlist = models.JSONField(default=list, blank=True)
     output_schema = models.JSONField(default=dict, blank=True)
-    max_cost = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True)
+    max_cost = models.DecimalField(
+        max_digits=10, decimal_places=4, null=True, blank=True
+    )
     max_latency_ms = models.PositiveIntegerField(null=True, blank=True)
-    state = models.CharField(max_length=16, default="active", choices=(("active", "Active"), ("ignored", "Ignored"), ("flaky", "Flaky")))
+    state = models.CharField(
+        max_length=16,
+        default="active",
+        choices=(("active", "Active"), ("ignored", "Ignored"), ("flaky", "Flaky")),
+    )
     review_reason = models.TextField(blank=True)
-    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="reviewed_regression_cases")
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_regression_cases")
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_regression_cases",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_regression_cases",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ("name", "id")
 
     def save(self, *args, **kwargs):
-        if self.workflow_id and self.workflow_version_id and self.workflow_version.workflow_id != self.workflow_id:
-            raise ValidationError("Regression case version must belong to its workflow.")
+        if (
+            self.workflow_id
+            and self.workflow_version_id
+            and self.workflow_version.workflow_id != self.workflow_id
+        ):
+            raise ValidationError(
+                "Regression case version must belong to its workflow."
+            )
         super().save(*args, **kwargs)
 
 
 class RegressionCaseRevision(models.Model):
-    case = models.ForeignKey(RegressionCase, on_delete=models.PROTECT, related_name="revisions")
+    case = models.ForeignKey(
+        RegressionCase, on_delete=models.PROTECT, related_name="revisions"
+    )
     version = models.PositiveIntegerField()
     snapshot = models.JSONField()
     change_reason = models.TextField()
-    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="regression_case_revisions")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="regression_case_revisions",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("case", "version"), name="uniq_regression_case_revision")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("case", "version"), name="uniq_regression_case_revision"
+            )
+        ]
         ordering = ("case_id", "version")
 
     def save(self, *args, **kwargs):
@@ -446,18 +619,35 @@ class RegressionCaseRevision(models.Model):
 
 
 class ReleaseGate(models.Model):
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="release_gates")
-    workflow = models.ForeignKey("workflow_builder.VisualWorkflow", on_delete=models.CASCADE, related_name="release_gates")
-    required_cases = models.ManyToManyField(RegressionCase, blank=True, related_name="release_gates")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="release_gates",
+    )
+    workflow = models.ForeignKey(
+        "workflow_builder.VisualWorkflow",
+        on_delete=models.CASCADE,
+        related_name="release_gates",
+    )
+    required_cases = models.ManyToManyField(
+        RegressionCase, blank=True, related_name="release_gates"
+    )
     minimum_pass_ratio = models.DecimalField(max_digits=5, decimal_places=4, default=1)
     block_unknown = models.BooleanField(default=True)
     enabled = models.BooleanField(default=True)
     revision = models.PositiveIntegerField(default=1)
-    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("workspace", "workflow"), name="uniq_release_gate_workspace_workflow")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("workspace", "workflow"),
+                name="uniq_release_gate_workspace_workflow",
+            )
+        ]
 
     def save(self, *args, **kwargs):
         if self.workflow.user_id is None:
@@ -466,18 +656,41 @@ class ReleaseGate(models.Model):
 
 
 class RegressionEvaluation(models.Model):
-    STATUS = (("pass", "Pass"), ("fail", "Fail"), ("unknown", "Unknown"), ("ignored", "Ignored"))
+    STATUS = (
+        ("pass", "Pass"),
+        ("fail", "Fail"),
+        ("unknown", "Unknown"),
+        ("ignored", "Ignored"),
+    )
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="regression_evaluations")
-    workflow = models.ForeignKey("workflow_builder.VisualWorkflow", on_delete=models.CASCADE, related_name="regression_evaluations")
-    candidate_version = models.ForeignKey("workflow_builder.WorkflowVersion", on_delete=models.PROTECT, related_name="regression_evaluations")
-    case = models.ForeignKey(RegressionCase, on_delete=models.PROTECT, related_name="evaluations")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="regression_evaluations",
+    )
+    workflow = models.ForeignKey(
+        "workflow_builder.VisualWorkflow",
+        on_delete=models.CASCADE,
+        related_name="regression_evaluations",
+    )
+    candidate_version = models.ForeignKey(
+        "workflow_builder.WorkflowVersion",
+        on_delete=models.PROTECT,
+        related_name="regression_evaluations",
+    )
+    case = models.ForeignKey(
+        RegressionCase, on_delete=models.PROTECT, related_name="evaluations"
+    )
     case_version = models.PositiveIntegerField()
     snapshot_hash = models.CharField(max_length=64)
     status = models.CharField(max_length=16, choices=STATUS)
     failures = models.JSONField(default=list, blank=True)
     evidence = models.JSONField(default=dict, blank=True)
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="regression_evaluations")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="regression_evaluations",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -486,9 +699,22 @@ class RegressionEvaluation(models.Model):
 
 class ReleaseGateOverride(models.Model):
     """Append-only, expiring administrator override audit record."""
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="release_gate_overrides")
-    workflow = models.ForeignKey("workflow_builder.VisualWorkflow", on_delete=models.CASCADE, related_name="release_gate_overrides")
-    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="release_gate_overrides")
+
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="release_gate_overrides",
+    )
+    workflow = models.ForeignKey(
+        "workflow_builder.VisualWorkflow",
+        on_delete=models.CASCADE,
+        related_name="release_gate_overrides",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="release_gate_overrides",
+    )
     reason = models.TextField()
     expires_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
@@ -509,23 +735,47 @@ class ReleaseGateOverride(models.Model):
 
 class PolicyTemplate(models.Model):
     """Workspace-scoped policy starter with constraints that clients cannot relax."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="policy_templates")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="policy_templates",
+    )
     name = models.CharField(max_length=120)
     rules = models.JSONField(default=list)
     constraints = models.JSONField(default=dict)
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_policy_templates")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_policy_templates",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("workspace", "name"), name="uniq_policy_template_workspace_name")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("workspace", "name"), name="uniq_policy_template_workspace_name"
+            )
+        ]
         ordering = ("name", "id")
 
     def save(self, *args, **kwargs):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
             old = type(self).objects.get(pk=self.pk)
-            if any(getattr(old, field) != getattr(self, field) for field in ("workspace_id", "name", "rules", "constraints", "created_by_id")):
-                raise ValidationError("Policy templates are immutable; create a new template version.")
+            if any(
+                getattr(old, field) != getattr(self, field)
+                for field in (
+                    "workspace_id",
+                    "name",
+                    "rules",
+                    "constraints",
+                    "created_by_id",
+                )
+            ):
+                raise ValidationError(
+                    "Policy templates are immutable; create a new template version."
+                )
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -534,28 +784,55 @@ class PolicyTemplate(models.Model):
 
 class PolicyVersion(models.Model):
     """Immutable versioned workspace policy; only lifecycle metadata may change."""
+
     STATUS = (("draft", "Draft"), ("active", "Active"), ("retired", "Retired"))
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="policy_versions")
-    template = models.ForeignKey(PolicyTemplate, on_delete=models.PROTECT, null=True, blank=True, related_name="policy_versions")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="policy_versions",
+    )
+    template = models.ForeignKey(
+        PolicyTemplate,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="policy_versions",
+    )
     version = models.PositiveIntegerField()
     rules = models.JSONField(default=list)
     constraints = models.JSONField(default=dict)
     inherited_constraints = models.JSONField(default=dict)
     status = models.CharField(max_length=12, choices=STATUS, default="draft")
     change_reason = models.TextField()
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_policy_versions")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="created_policy_versions",
+    )
     tested_at = models.DateTimeField(null=True, blank=True)
     test_report = models.JSONField(default=dict, blank=True)
-    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="reviewed_policy_versions")
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reviewed_policy_versions",
+    )
     reviewed_at = models.DateTimeField(null=True, blank=True)
     activated_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=("workspace", "version"), name="uniq_policy_workspace_version"),
-            models.UniqueConstraint(fields=("workspace",), condition=models.Q(status="active"), name="uniq_active_policy_workspace"),
+            models.UniqueConstraint(
+                fields=("workspace", "version"), name="uniq_policy_workspace_version"
+            ),
+            models.UniqueConstraint(
+                fields=("workspace",),
+                condition=models.Q(status="active"),
+                name="uniq_active_policy_workspace",
+            ),
         ]
         ordering = ("-version",)
 
@@ -566,9 +843,20 @@ class PolicyVersion(models.Model):
     def save(self, *args, **kwargs):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
             old = type(self).objects.get(pk=self.pk)
-            immutable = ("workspace_id", "template_id", "version", "rules", "constraints", "inherited_constraints", "change_reason", "created_by_id")
+            immutable = (
+                "workspace_id",
+                "template_id",
+                "version",
+                "rules",
+                "constraints",
+                "inherited_constraints",
+                "change_reason",
+                "created_by_id",
+            )
             if any(getattr(old, field) != getattr(self, field) for field in immutable):
-                raise ValidationError("Policy version content is immutable; create a new version.")
+                raise ValidationError(
+                    "Policy version content is immutable; create a new version."
+                )
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -577,13 +865,42 @@ class PolicyVersion(models.Model):
 
 class PolicyEvaluation(models.Model):
     """Append-only evidence of a deterministic preflight or execution-time check."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="policy_evaluations")
-    workflow = models.ForeignKey("workflow_builder.VisualWorkflow", on_delete=models.SET_NULL, null=True, blank=True, related_name="policy_evaluations")
-    run = models.ForeignKey("workflow_builder.WorkflowExecution", on_delete=models.SET_NULL, null=True, blank=True, related_name="policy_evaluations")
-    workflow_version = models.ForeignKey("workflow_builder.WorkflowVersion", on_delete=models.SET_NULL, null=True, blank=True, related_name="policy_evaluations")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="policy_evaluations",
+    )
+    workflow = models.ForeignKey(
+        "workflow_builder.VisualWorkflow",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="policy_evaluations",
+    )
+    run = models.ForeignKey(
+        "workflow_builder.WorkflowExecution",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="policy_evaluations",
+    )
+    workflow_version = models.ForeignKey(
+        "workflow_builder.WorkflowVersion",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="policy_evaluations",
+    )
     workflow_revision = models.PositiveIntegerField(null=True, blank=True)
-    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="policy_evaluations")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="policy_evaluations",
+    )
     policy_version = models.CharField(max_length=160)
     tool = models.CharField(max_length=160)
     provider = models.CharField(max_length=100)
@@ -596,7 +913,11 @@ class PolicyEvaluation(models.Model):
 
     class Meta:
         ordering = ("created_at", "id")
-        indexes = [models.Index(fields=("workspace", "created_at"), name="policy_eval_ws_time_idx")]
+        indexes = [
+            models.Index(
+                fields=("workspace", "created_at"), name="policy_eval_ws_time_idx"
+            )
+        ]
 
     def save(self, *args, **kwargs):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
@@ -609,31 +930,61 @@ class PolicyEvaluation(models.Model):
 
 class WorkspaceFeatureFlag(models.Model):
     """Backend controlled feature state, scoped to an optional workspace allowlist."""
+
     key = models.CharField(max_length=80)
-    rollout_stage = models.CharField(max_length=20, default="internal", choices=[
-        ("internal", "Internal"), ("invite_only", "Invite only"),
-        ("small_cohort", "Small cohort"), ("public", "Public"),
-    ])
+    rollout_stage = models.CharField(
+        max_length=20,
+        default="internal",
+        choices=[
+            ("internal", "Internal"),
+            ("invite_only", "Invite only"),
+            ("small_cohort", "Small cohort"),
+            ("public", "Public"),
+        ],
+    )
     enabled = models.BooleanField(default=False)
     workspace_allowlist = models.JSONField(default=list, blank=True)
-    changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
+    )
     change_reason = models.CharField(max_length=500, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("key",), name="uniq_workspace_feature_flag_key")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("key",), name="uniq_workspace_feature_flag_key"
+            )
+        ]
 
 
 class ProductEvent(models.Model):
     """Minimal, deduplicated product event. Never stores prompts or document content."""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="product_events")
-    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="product_events",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
+    )
     event_type = models.CharField(max_length=48)
     event_key = models.CharField(max_length=200)
     properties = models.JSONField(default=dict, blank=True)
     occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("workspace", "event_key"), name="uniq_product_event_workspace_key")]
-        indexes = [models.Index(fields=("workspace", "event_type", "occurred_at"), name="product_evt_ws_type_time")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("workspace", "event_key"),
+                name="uniq_product_event_workspace_key",
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=("workspace", "event_type", "occurred_at"),
+                name="product_evt_ws_type_time",
+            )
+        ]

@@ -1,4 +1,5 @@
 """Safely quarantine tasks that may have been interrupted after an effect."""
+
 from datetime import timedelta
 
 from django.core.management.base import BaseCommand, CommandError
@@ -17,7 +18,9 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--older-than-minutes", type=int, default=30)
         parser.add_argument("--apply", action="store_true")
-        parser.add_argument("--task-id", help="single task UUID to quarantine after manual inspection")
+        parser.add_argument(
+            "--task-id", help="single task UUID to quarantine after manual inspection"
+        )
 
     def handle(self, *args, **options):
         age = options["older_than_minutes"]
@@ -32,12 +35,16 @@ class Command(BaseCommand):
 
         if not options["apply"]:
             for task in queryset.only("pk", "started_at"):
-                self.stdout.write(f"would quarantine task={task.pk} started_at={task.started_at.isoformat()}")
+                self.stdout.write(
+                    f"would quarantine task={task.pk} started_at={task.started_at.isoformat()}"
+                )
             self.stdout.write(f"dry-run matches={queryset.count()}; no records changed")
             return
 
         if not options["task_id"]:
-            raise CommandError("--apply requires --task-id after an operator has inspected the task and effect ledger")
+            raise CommandError(
+                "--apply requires --task-id after an operator has inspected the task and effect ledger"
+            )
         queryset = queryset.filter(pk=options["task_id"])
 
         count = 0
@@ -54,12 +61,21 @@ class Command(BaseCommand):
                     "error": "Worker stopped while task was in progress; external effect outcome is unknown.",
                     "reconciliation_required": True,
                 }
-                task.save(update_fields=[
-                    "status", "effect_reconciliation_required", "completed_at", "output_data",
-                ])
+                task.save(
+                    update_fields=[
+                        "status",
+                        "effect_reconciliation_required",
+                        "completed_at",
+                        "output_data",
+                    ]
+                )
                 count += 1
         if count != 1:
-            raise CommandError("The selected task is not currently stale and in progress; nothing was changed")
-        self.stdout.write(self.style.WARNING(
-            f"quarantined={count}; no retries are permitted until an authorized operator resolves the effect outcome"
-        ))
+            raise CommandError(
+                "The selected task is not currently stale and in progress; nothing was changed"
+            )
+        self.stdout.write(
+            self.style.WARNING(
+                f"quarantined={count}; no retries are permitted until an authorized operator resolves the effect outcome"
+            )
+        )

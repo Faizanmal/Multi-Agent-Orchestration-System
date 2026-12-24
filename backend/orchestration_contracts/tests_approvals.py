@@ -14,7 +14,13 @@ from api_integrations.registry import IntegrationToolRegistry
 from authentication.models import AuditLog, Workspace, WorkspaceMembership
 from notifications.models import Notification
 from orchestration_contracts.effects import tool_is_read_only
-from orchestration_contracts.models import Approval, ApprovalAudit, EffectIntent, PolicyVersion, WorkspaceFeatureFlag
+from orchestration_contracts.models import (
+    Approval,
+    ApprovalAudit,
+    EffectIntent,
+    PolicyVersion,
+    WorkspaceFeatureFlag,
+)
 from workflow_builder.models import VisualWorkflow, WorkflowExecution, WorkflowVersion
 
 User = get_user_model()
@@ -37,12 +43,27 @@ class ApprovalInboxTests(TestCase):
         WorkspaceMembership.objects.create(
             workspace=self.workspace, user=self.other, role="member"
         )
-        PolicyVersion.objects.create(workspace=self.workspace, version=1,
-            rules=[{"id": "slack-fixture", "effect": "allow", "providers": ["slack"],
-                    "tools": ["slack.*"], "resources": ["*"], "fields": ["*"],
-                    "max_risk": "critical", "approver_roles": ["admin", "member"]}],
-            constraints={}, inherited_constraints={}, status="active", change_reason="approval fixture",
-            created_by=self.user)
+        PolicyVersion.objects.create(
+            workspace=self.workspace,
+            version=1,
+            rules=[
+                {
+                    "id": "slack-fixture",
+                    "effect": "allow",
+                    "providers": ["slack"],
+                    "tools": ["slack.*"],
+                    "resources": ["*"],
+                    "fields": ["*"],
+                    "max_risk": "critical",
+                    "approver_roles": ["admin", "member"],
+                }
+            ],
+            constraints={},
+            inherited_constraints={},
+            status="active",
+            change_reason="approval fixture",
+            created_by=self.user,
+        )
         self.workflow = VisualWorkflow.objects.create(
             name="Approval flow", user=self.user
         )
@@ -108,8 +129,13 @@ class ApprovalInboxTests(TestCase):
         )
 
     def test_policy_kill_switch_blocks_pending_approval(self):
-        WorkspaceFeatureFlag.objects.create(key="policy_gates", enabled=False,
-            workspace_allowlist=[], changed_by=self.user, change_reason="safety pause")
+        WorkspaceFeatureFlag.objects.create(
+            key="policy_gates",
+            enabled=False,
+            workspace_allowlist=[],
+            changed_by=self.user,
+            change_reason="safety pause",
+        )
         response = self._decide()
         self.assertEqual(response.status_code, 503)
         self.approval.refresh_from_db()
@@ -290,12 +316,18 @@ class ApprovalInboxTests(TestCase):
             )
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.data["status"], "verified")
-            audit = list(AuditLog.objects.filter(workspace=self.workspace, correlation_id=str(approval.effect_id)).order_by("sequence"))
+            audit = list(
+                AuditLog.objects.filter(
+                    workspace=self.workspace, correlation_id=str(approval.effect_id)
+                ).order_by("sequence")
+            )
             event_types = [row.event_type for row in audit]
             self.assertIn("effect.proposed", event_types)
             self.assertIn("approval.approve", event_types)
             self.assertIn("effect.execution_started", event_types)
-            outcome = next(row for row in audit if row.event_type == "effect.execution_outcome")
+            outcome = next(
+                row for row in audit if row.event_type == "effect.execution_outcome"
+            )
             self.assertEqual(outcome.metadata["executed"], True)
             self.assertEqual(outcome.actor_ref, str(self.other.pk))
             execute.assert_called_once_with(
@@ -460,4 +492,6 @@ class ApprovalInboxTests(TestCase):
             )
         self.assertEqual(result["status"], "replay_unavailable")
         execute.assert_not_called()
-        self.assertEqual(EffectIntent.objects.filter(run=self.run).count(), intent_count)
+        self.assertEqual(
+            EffectIntent.objects.filter(run=self.run).count(), intent_count
+        )

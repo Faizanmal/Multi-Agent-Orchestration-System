@@ -9,9 +9,15 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         count = 0
-        for case in DocumentWorkflowCase.objects.only("pk", "encrypted_payload").iterator(chunk_size=50):
+        for case in DocumentWorkflowCase.objects.only(
+            "pk", "encrypted_payload"
+        ).iterator(chunk_size=50):
             rotated = rotate_ciphertext(case.encrypted_payload)
             if rotated != bytes(case.encrypted_payload):
-                DocumentWorkflowCase.objects.filter(pk=case.pk).update(encrypted_payload=rotated)
+                DocumentWorkflowCase.objects.filter(pk=case.pk).update(
+                    encrypted_payload=rotated
+                )
                 count += 1
-        self.stdout.write(self.style.SUCCESS(f"Re-encrypted {count} document artifact(s)."))
+        self.stdout.write(
+            self.style.SUCCESS(f"Re-encrypted {count} document artifact(s).")
+        )

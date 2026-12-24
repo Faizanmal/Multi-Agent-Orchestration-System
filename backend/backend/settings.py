@@ -515,7 +515,9 @@ CELERY_TASK_QUEUES = [
     *[Queue(f"agents_ws_{index}") for index in range(8)],
 ]
 AGENT_TASK_QUEUE_SHARDS = 8
-MAX_PENDING_AGENT_TASKS_PER_WORKSPACE = max(1, int(os.getenv("MAX_PENDING_AGENT_TASKS_PER_WORKSPACE", "100")))
+MAX_PENDING_AGENT_TASKS_PER_WORKSPACE = max(
+    1, int(os.getenv("MAX_PENDING_AGENT_TASKS_PER_WORKSPACE", "100"))
+)
 RUN_STUCK_AFTER_SECONDS = max(0, int(os.getenv("RUN_STUCK_AFTER_SECONDS", "0")))
 CELERY_RESULT_BACKEND_TRANSPORT_OPTIONS = {
     "global_keyprefix": "celery-results:",
@@ -540,13 +542,25 @@ STRIPE_PUBLISHABLE_KEY = os.getenv("STRIPE_PUBLISHABLE_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "whsec_dummy")
 STRIPE_PRICE_PRO = os.getenv("STRIPE_PRICE_PRO", "")
 STRIPE_PRICE_PREMIUM = os.getenv("STRIPE_PRICE_PREMIUM", "")
-BILLING_METERING_ENFORCEMENT = os.getenv("BILLING_METERING_ENFORCEMENT", "true").lower() == "true"
+BILLING_METERING_ENFORCEMENT = (
+    os.getenv("BILLING_METERING_ENFORCEMENT", "true").lower() == "true"
+)
 BILLING_GRACE_PERIOD_DAYS = int(os.getenv("BILLING_GRACE_PERIOD_DAYS", "7"))
 DOCUMENT_WORKFLOW_FERNET_KEYS = os.getenv("DOCUMENT_WORKFLOW_FERNET_KEYS", "")
-REPLAY_FIXTURE_TOOL_ALLOWLIST = [name.strip() for name in os.getenv("REPLAY_FIXTURE_TOOL_ALLOWLIST", "").split(",") if name.strip()]
-DOCUMENT_WORKFLOW_RETENTION_DAYS = int(os.getenv("DOCUMENT_WORKFLOW_RETENTION_DAYS", "30"))
-DOCUMENT_WORKFLOW_ENABLED = os.getenv("DOCUMENT_WORKFLOW_ENABLED", "false").lower() == "true"
-PUBLIC_DOCUMENT_DEMO_ENABLED = os.getenv("PUBLIC_DOCUMENT_DEMO_ENABLED", "true").lower() == "true"
+REPLAY_FIXTURE_TOOL_ALLOWLIST = [
+    name.strip()
+    for name in os.getenv("REPLAY_FIXTURE_TOOL_ALLOWLIST", "").split(",")
+    if name.strip()
+]
+DOCUMENT_WORKFLOW_RETENTION_DAYS = int(
+    os.getenv("DOCUMENT_WORKFLOW_RETENTION_DAYS", "30")
+)
+DOCUMENT_WORKFLOW_ENABLED = (
+    os.getenv("DOCUMENT_WORKFLOW_ENABLED", "false").lower() == "true"
+)
+PUBLIC_DOCUMENT_DEMO_ENABLED = (
+    os.getenv("PUBLIC_DOCUMENT_DEMO_ENABLED", "true").lower() == "true"
+)
 
 # ---------------------------------------------------------------------------
 # JWT configuration
@@ -776,8 +790,8 @@ if SENTRY_DSN:
             RedisIntegration(),
         ],
         traces_sample_rate=1.0 if DEBUG else 0.2,
-            send_default_pii=False,
-            max_request_body_size="never",
+        send_default_pii=False,
+        max_request_body_size="never",
         environment=os.getenv(
             "SENTRY_ENVIRONMENT", "development" if DEBUG else "production"
         ),

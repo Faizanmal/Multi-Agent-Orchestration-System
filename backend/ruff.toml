@@ -1,0 +1,11 @@
+[lint]
+# Ignore Django/DRF class-attribute mutable defaults (RUF012) and defensive
+# broad-exception/type-check style rules that conflict with existing handlers.
+extend-ignore = [
+    "RUF012",
+    "RUF100",
+    "BLE001",
+    "S110",
+    "TRY004",
+    "B017",
+]

@@ -43,28 +43,82 @@ class WorkflowViewSet(viewsets.ViewSet):
         from billing.usage import QuotaExceeded, admit_usage
 
         if not getattr(request.user, "is_authenticated", False):
-            return None, None, Response({"error": "Authentication required to start a metered run."}, status=status.HTTP_401_UNAUTHORIZED)
+            return (
+                None,
+                None,
+                Response(
+                    {"error": "Authentication required to start a metered run."},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                ),
+            )
         workspace_id = request.headers.get("X-Workspace-ID")
-        memberships = WorkspaceMembership.objects.filter(user=request.user, role__in=("admin", "member"))
+        memberships = WorkspaceMembership.objects.filter(
+            user=request.user, role__in=("admin", "member")
+        )
         if not workspace_id:
             candidates = list(memberships.values_list("workspace_id", flat=True)[:2])
             workspace_id = candidates[0] if len(candidates) == 1 else None
-        if not workspace_id or not memberships.filter(workspace_id=workspace_id).exists():
-            return None, None, Response({"error": "Select an authorized workspace before starting a run."}, status=status.HTTP_400_BAD_REQUEST)
+        if (
+            not workspace_id
+            or not memberships.filter(workspace_id=workspace_id).exists()
+        ):
+            return (
+                None,
+                None,
+                Response(
+                    {"error": "Select an authorized workspace before starting a run."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                ),
+            )
         key = request.headers.get("Idempotency-Key", "")
         if not key or len(key) > 200:
-            return None, None, Response({"error": "A unique Idempotency-Key header is required."}, status=status.HTTP_400_BAD_REQUEST)
+            return (
+                None,
+                None,
+                Response(
+                    {"error": "A unique Idempotency-Key header is required."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                ),
+            )
         run_id = uuid.uuid4()
         try:
-            result = admit_usage(workspace_id, "runs", event_key=f"{source}:{key}", run_id=run_id, source=source)
+            result = admit_usage(
+                workspace_id,
+                "runs",
+                event_key=f"{source}:{key}",
+                run_id=run_id,
+                source=source,
+            )
         except QuotaExceeded as exc:
-            return None, None, Response({"error": "Usage limit reached", "metric": exc.metric, "used": exc.used, "limit": exc.limit}, status=status.HTTP_402_PAYMENT_REQUIRED)
+            return (
+                None,
+                None,
+                Response(
+                    {
+                        "error": "Usage limit reached",
+                        "metric": exc.metric,
+                        "used": exc.used,
+                        "limit": exc.limit,
+                    },
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                ),
+            )
         if result.duplicate:
-            return None, None, Response({"error": "This run request was already admitted."}, status=status.HTTP_409_CONFLICT)
+            return (
+                None,
+                None,
+                Response(
+                    {"error": "This run request was already admitted."},
+                    status=status.HTTP_409_CONFLICT,
+                ),
+            )
         return workspace_id, run_id, None
 
-    async def _execute_scoped(self, workspace_id, run_id, workflow_id, input_data, user_id, session_id):
+    async def _execute_scoped(
+        self, workspace_id, run_id, workflow_id, input_data, user_id, session_id
+    ):
         from billing.context import billing_scope
+
         with billing_scope(workspace_id, run_id):
             return await self.orchestrator.execute_workflow(
                 workflow_id=workflow_id,
@@ -194,7 +248,9 @@ class WorkflowViewSet(viewsets.ViewSet):
                     status=status.HTTP_404_NOT_FOUND,
                 )
 
-            workspace_id, run_id, denial = self._admit_workspace_run(request, "legacy-agent-sync-run")
+            workspace_id, run_id, denial = self._admit_workspace_run(
+                request, "legacy-agent-sync-run"
+            )
             if denial:
                 return denial
 
@@ -203,9 +259,19 @@ class WorkflowViewSet(viewsets.ViewSet):
 
             # Execute workflow asynchronously
             try:
-                result = asyncio.run(self._execute_scoped(workspace_id, run_id, workflow_id, input_data, user_id, session_id))
+                result = asyncio.run(
+                    self._execute_scoped(
+                        workspace_id,
+                        run_id,
+                        workflow_id,
+                        input_data,
+                        user_id,
+                        session_id,
+                    )
+                )
             finally:
                 from billing.usage import release_run
+
                 release_run(workspace_id, run_id)
 
             return Response(result, status=status.HTTP_200_OK)
@@ -250,7 +316,9 @@ class WorkflowViewSet(viewsets.ViewSet):
                     status=status.HTTP_404_NOT_FOUND,
                 )
 
-            workspace_id, run_id, denial = self._admit_workspace_run(request, "legacy-agent-async-run")
+            workspace_id, run_id, denial = self._admit_workspace_run(
+                request, "legacy-agent-async-run"
+            )
             if denial:
                 return denial
 
@@ -266,11 +334,23 @@ class WorkflowViewSet(viewsets.ViewSet):
 
             def run_workflow():
                 try:
-                    asyncio.run(self._execute_scoped(workspace_id, run_id, workflow_id, input_data, user_id, session_id))
+                    asyncio.run(
+                        self._execute_scoped(
+                            workspace_id,
+                            run_id,
+                            workflow_id,
+                            input_data,
+                            user_id,
+                            session_id,
+                        )
+                    )
                 except Exception as e:  # noqa: BLE001
-                    logger.error("Background workflow execution failed (%s)", type(e).__name__)
+                    logger.error(
+                        "Background workflow execution failed (%s)", type(e).__name__
+                    )
                 finally:
                     from billing.usage import release_run
+
                     release_run(workspace_id, run_id)
 
             thread = threading.Thread(target=run_workflow)
@@ -279,6 +359,7 @@ class WorkflowViewSet(viewsets.ViewSet):
                 thread.start()
             except Exception:
                 from billing.usage import release_run
+
                 release_run(workspace_id, run_id)
                 raise
 
@@ -403,7 +484,9 @@ class WorkflowViewSet(viewsets.ViewSet):
             workflow_id = workflow_config["workflow_id"]
             input_data = workflow_config["input_transform"](user_input)
 
-            workspace_id, run_id, denial = self._admit_workspace_run(request, "quick-start")
+            workspace_id, run_id, denial = self._admit_workspace_run(
+                request, "quick-start"
+            )
             if denial:
                 return denial
 
@@ -412,9 +495,14 @@ class WorkflowViewSet(viewsets.ViewSet):
 
             # Execute workflow
             try:
-                result = asyncio.run(self._execute_scoped(workspace_id, run_id, workflow_id, input_data, user_id, None))
+                result = asyncio.run(
+                    self._execute_scoped(
+                        workspace_id, run_id, workflow_id, input_data, user_id, None
+                    )
+                )
             finally:
                 from billing.usage import release_run
+
                 release_run(workspace_id, run_id)
 
             return Response(

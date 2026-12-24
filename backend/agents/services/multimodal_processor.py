@@ -454,9 +454,9 @@ class MultiModalProcessor:
 
             # Audio analysis (duration, frequency analysis, etc.)
             if options.get("analyze_audio", True):
-                result["analysis"][
-                    "audio_properties"
-                ] = await self._analyze_audio_properties(temp_path)
+                result["analysis"]["audio_properties"] = (
+                    await self._analyze_audio_properties(temp_path)
+                )
 
             # Clean up temporary file
             try:
@@ -628,9 +628,7 @@ class MultiModalProcessor:
                 "trust": "untrusted_document",
                 "artifact_sha256": source_sha256,
                 "extracted_ranges": (
-                    [{"start": 0, "end": len(extracted_text)}]
-                    if extracted_text
-                    else []
+                    [{"start": 0, "end": len(extracted_text)}] if extracted_text else []
                 ),
             }
             reasons = classify_untrusted_input(extracted_text)
@@ -647,9 +645,9 @@ class MultiModalProcessor:
 
             # Document structure analysis
             if options.get("analyze_structure", True):
-                result["analysis"][
-                    "structure"
-                ] = await self._analyze_document_structure(extracted_text)
+                result["analysis"]["structure"] = (
+                    await self._analyze_document_structure(extracted_text)
+                )
 
         except Exception as e:  # noqa: BLE001
             logger.warning(

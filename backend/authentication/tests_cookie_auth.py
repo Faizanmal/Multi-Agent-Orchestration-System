@@ -1,4 +1,5 @@
 """Regression coverage for browser refresh-cookie authentication."""
+
 import hashlib
 
 from asgiref.sync import async_to_sync
@@ -20,15 +21,22 @@ from authentication.services.jwt_service import issue_token_pair
 class BrowserRefreshCookieTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(
-            username="cookie-test", email="cookie-test@example.test", password="fake-test-only"
+            username="cookie-test",
+            email="cookie-test@example.test",
+            password="fake-test-only",
         )
         self.tokens = issue_token_pair(self.user, provider="password")
         self.client = APIClient()
         self.client.cookies["maos_refresh"] = self.tokens["refresh_token"]
 
     def test_refresh_rotates_http_only_cookie_without_json_refresh_token(self):
-        response = self.client.post("/api/auth/refresh/", {}, format="json",
-            HTTP_ORIGIN="https://app.example.test", HTTP_X_AUTH_TRANSPORT="cookie")
+        response = self.client.post(
+            "/api/auth/refresh/",
+            {},
+            format="json",
+            HTTP_ORIGIN="https://app.example.test",
+            HTTP_X_AUTH_TRANSPORT="cookie",
+        )
         self.assertEqual(response.status_code, 200, response.data)
         self.assertIn("access_token", response.data)
         self.assertNotIn("refresh_token", response.data)
@@ -39,15 +47,24 @@ class BrowserRefreshCookieTests(TestCase):
         self.assertNotEqual(cookie.value, self.tokens["refresh_token"])
 
     def test_unapproved_origin_cannot_rotate_refresh_cookie(self):
-        response = self.client.post("/api/auth/refresh/", {}, format="json",
-            HTTP_ORIGIN="https://attacker.example", HTTP_X_AUTH_TRANSPORT="cookie")
+        response = self.client.post(
+            "/api/auth/refresh/",
+            {},
+            format="json",
+            HTTP_ORIGIN="https://attacker.example",
+            HTTP_X_AUTH_TRANSPORT="cookie",
+        )
         self.assertEqual(response.status_code, 403)
         old = RefreshToken.objects.get(hashed_token__isnull=False)
         self.assertTrue(old.is_active)
 
     def test_websocket_ticket_is_short_lived_and_stored_by_hash(self):
-        response = self.client.post("/api/auth/websocket-ticket/", {}, format="json",
-            HTTP_AUTHORIZATION=f"Bearer {self.tokens['access_token']}")
+        response = self.client.post(
+            "/api/auth/websocket-ticket/",
+            {},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {self.tokens['access_token']}",
+        )
         self.assertEqual(response.status_code, 201, response.data)
         ticket = response.data["ticket"]
         self.assertEqual(response.data["expires_in"], 30)
@@ -63,7 +80,9 @@ class WebSocketTicketMiddlewareTests(TransactionTestCase):
         from authentication.services.jwt_service import generate_access_token
 
         user = get_user_model().objects.create_user(
-            username="ws-ticket-user", email="ws-ticket@example.test", password="fake-test-only"
+            username="ws-ticket-user",
+            email="ws-ticket@example.test",
+            password="fake-test-only",
         )
         ticket = "test-only-one-time-ticket"
         digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
@@ -86,6 +105,9 @@ class WebSocketTicketMiddlewareTests(TransactionTestCase):
         async_to_sync(middleware)(scope, receive, send)
         self.assertFalse(observed[-1].is_authenticated)
 
-        legacy_scope = {"type": "websocket", "query_string": f"token={generate_access_token(user)}".encode()}
+        legacy_scope = {
+            "type": "websocket",
+            "query_string": f"token={generate_access_token(user)}".encode(),
+        }
         async_to_sync(middleware)(legacy_scope, receive, send)
         self.assertFalse(observed[-1].is_authenticated)

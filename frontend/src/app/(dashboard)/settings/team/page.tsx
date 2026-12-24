@@ -6,6 +6,7 @@ import apiClient, { type CollaborationSessionMember, type CollaborationWorkspace
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { RequireRole } from '@/components/auth/RequireRole';
+import { AppLayout } from '@/components/layout/AppLayout';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -128,7 +129,7 @@ function TeamSettingsPage() {
   };
 
   return (
-    <div className="container mx-auto max-w-4xl space-y-6 py-10">
+    <div className="mx-auto max-w-4xl space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Team Management</h1>
@@ -225,8 +226,10 @@ function TeamSettingsPage() {
 /** Frontend gate only — backend admin-gate remains authoritative. */
 export default function TeamSettingsPageGuarded() {
   return (
-    <RequireRole role="admin" fallbackHref="/settings">
-      <TeamSettingsPage />
-    </RequireRole>
+    <AppLayout>
+      <RequireRole role="admin" fallbackHref="/settings">
+        <TeamSettingsPage />
+      </RequireRole>
+    </AppLayout>
   );
 }

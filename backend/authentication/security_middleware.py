@@ -182,7 +182,8 @@ class AuditLoggingMiddleware:
         audit_data = {
             "timestamp": timezone.now().isoformat(),
             "method": request.method,
-            "route": getattr(getattr(request, "resolver_match", None), "route", None) or "unmatched",
+            "route": getattr(getattr(request, "resolver_match", None), "route", None)
+            or "unmatched",
             "correlation_id": getattr(request, "request_id", "unknown"),
         }
 

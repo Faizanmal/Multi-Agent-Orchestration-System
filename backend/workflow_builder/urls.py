@@ -1,16 +1,20 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from orchestration_contracts.regression_views import (
+    RegressionCaseViewSet,
+    ReleaseGateViewSet,
+)
+from orchestration_contracts.replay_views import ReplayJobViewSet
+from orchestration_contracts.views import ApprovalInboxViewSet
+
+from .document_views import DocumentWorkflowViewSet
+from .public_demo import PublicDocumentDemoView
 from .views import (
     VisualWorkflowViewSet,
     WorkflowExecutionViewSet,
     WorkflowTemplateViewSet,
 )
-from .document_views import DocumentWorkflowViewSet
-from .public_demo import PublicDocumentDemoView
-from orchestration_contracts.views import ApprovalInboxViewSet
-from orchestration_contracts.replay_views import ReplayJobViewSet
-from orchestration_contracts.regression_views import RegressionCaseViewSet, ReleaseGateViewSet
 
 router = DefaultRouter()
 router.register(r"templates", WorkflowTemplateViewSet, basename="template")
@@ -23,6 +27,10 @@ router.register(r"regression-cases", RegressionCaseViewSet, basename="regression
 router.register(r"release-gates", ReleaseGateViewSet, basename="release-gate")
 
 urlpatterns = [
-    path("public-demo/invoice/", PublicDocumentDemoView.as_view(), name="public-invoice-demo"),
+    path(
+        "public-demo/invoice/",
+        PublicDocumentDemoView.as_view(),
+        name="public-invoice-demo",
+    ),
     path("api/", include(router.urls)),
 ]

@@ -13,7 +13,9 @@ def _seed_test_audit_chain_head(sender, **kwargs):
     head.objects.get_or_create(pk=1)
 
 
-post_migrate.connect(_seed_test_audit_chain_head, dispatch_uid="ci_seed_audit_chain_head")
+post_migrate.connect(
+    _seed_test_audit_chain_head, dispatch_uid="ci_seed_audit_chain_head"
+)
 
 DATABASES = {
     "default": {

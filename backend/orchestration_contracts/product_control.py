@@ -1,4 +1,5 @@
 """Privacy-safe product event capture and backend feature kill switches."""
+
 from __future__ import annotations
 
 from collections import defaultdict
@@ -50,8 +51,7 @@ def feature_enabled(key: str, workspace_id) -> bool:
         flag.enabled
         and (
             flag.rollout_stage == "public"
-            or str(workspace_id)
-            in {str(value) for value in flag.workspace_allowlist}
+            or str(workspace_id) in {str(value) for value in flag.workspace_allowlist}
         )
     )
 
@@ -62,11 +62,12 @@ def sanitize_properties(properties: dict | None) -> dict:
     for key, value in (properties or {}).items():
         if key not in ALLOWED_PROPERTIES:
             continue
-        if isinstance(value, bool):
-            safe_properties[key] = value
-        elif isinstance(value, int) and not isinstance(value, bool):
-            safe_properties[key] = value
-        elif isinstance(value, float):
+        if (
+            isinstance(value, bool)
+            or isinstance(value, int)
+            and not isinstance(value, bool)
+            or isinstance(value, float)
+        ):
             safe_properties[key] = value
         elif isinstance(value, str):
             safe_properties[key] = value[:120]
@@ -236,9 +237,7 @@ def build_canary_comparison(cohorts: dict) -> dict:
                 "stage": stage,
                 "canary_completed_runs": canary_n,
                 "control_completed_runs": control_n,
-                "canary_replay_completions": int(
-                    canary.get("replay_completions") or 0
-                ),
+                "canary_replay_completions": int(canary.get("replay_completions") or 0),
                 "control_replay_completions": int(
                     control.get("replay_completions") or 0
                 ),

@@ -367,7 +367,10 @@ class WorkflowOrchestrator:
         self, step: WorkflowStep, context: dict[str, Any], execution: WorkflowExecution
     ) -> str:
         """Assemble typed context sections; content never becomes system policy."""
-        from security.trust import assemble_restricted_context, separate_untrusted_context
+        from security.trust import (
+            assemble_restricted_context,
+            separate_untrusted_context,
+        )
 
         user_request, document_data, retrieved_data = separate_untrusted_context(
             execution.input_data

@@ -5,8 +5,16 @@ from . import views
 app_name = "notifications"
 
 urlpatterns = [
-    path("approval-inbox/", views.approval_notifications_view, name="approval-notifications"),
-    path("approval-inbox/<uuid:pk>/read/", views.mark_approval_notification_read_view, name="approval-notification-read"),
+    path(
+        "approval-inbox/",
+        views.approval_notifications_view,
+        name="approval-notifications",
+    ),
+    path(
+        "approval-inbox/<uuid:pk>/read/",
+        views.mark_approval_notification_read_view,
+        name="approval-notification-read",
+    ),
     path(
         "campaigns/",
         views.NotificationCampaignListCreateView.as_view(),

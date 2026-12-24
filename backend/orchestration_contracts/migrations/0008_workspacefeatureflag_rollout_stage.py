@@ -11,9 +11,14 @@ class Migration(migrations.Migration):
             model_name="workspacefeatureflag",
             name="rollout_stage",
             field=models.CharField(
-                choices=[("internal", "Internal"), ("invite_only", "Invite only"),
-                         ("small_cohort", "Small cohort"), ("public", "Public")],
-                default="internal", max_length=20,
+                choices=[
+                    ("internal", "Internal"),
+                    ("invite_only", "Invite only"),
+                    ("small_cohort", "Small cohort"),
+                    ("public", "Public"),
+                ],
+                default="internal",
+                max_length=20,
             ),
         ),
     ]

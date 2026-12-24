@@ -103,25 +103,57 @@ class WorkflowTemplateViewSet(viewsets.ModelViewSet):
         from billing.usage import QuotaExceeded, admit_usage, release_run
 
         workspace_id = request.headers.get("X-Workspace-ID")
-        memberships = WorkspaceMembership.objects.filter(user=request.user, role__in=("admin", "member"))
+        memberships = WorkspaceMembership.objects.filter(
+            user=request.user, role__in=("admin", "member")
+        )
         if not workspace_id:
             candidate_ids = list(memberships.values_list("workspace_id", flat=True)[:2])
             workspace_id = candidate_ids[0] if len(candidate_ids) == 1 else None
-        if not workspace_id or not memberships.filter(workspace_id=workspace_id).exists():
-            return Response({"error": "Select an authorized workspace before starting a run."}, status=status.HTTP_400_BAD_REQUEST)
+        if (
+            not workspace_id
+            or not memberships.filter(workspace_id=workspace_id).exists()
+        ):
+            return Response(
+                {"error": "Select an authorized workspace before starting a run."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         from orchestration_contracts.product_control import feature_enabled
+
         if not feature_enabled("durable_run_engine", workspace_id):
-            return Response({"error": "New workflow runs are paused for this workspace."}, status=503)
+            return Response(
+                {"error": "New workflow runs are paused for this workspace."},
+                status=503,
+            )
         idempotency_key = request.headers.get("Idempotency-Key", "")
         if not idempotency_key or len(idempotency_key) > 200:
-            return Response({"error": "A unique Idempotency-Key header is required."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"error": "A unique Idempotency-Key header is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         run_id = uuid.uuid4()
         try:
-            admission = admit_usage(workspace_id, "runs", event_key=f"template-run:{idempotency_key}", run_id=run_id, source="template_execution")
+            admission = admit_usage(
+                workspace_id,
+                "runs",
+                event_key=f"template-run:{idempotency_key}",
+                run_id=run_id,
+                source="template_execution",
+            )
         except QuotaExceeded as exc:
-            return Response({"error": "Usage limit reached", "metric": exc.metric, "used": exc.used, "limit": exc.limit}, status=status.HTTP_402_PAYMENT_REQUIRED)
+            return Response(
+                {
+                    "error": "Usage limit reached",
+                    "metric": exc.metric,
+                    "used": exc.used,
+                    "limit": exc.limit,
+                },
+                status=status.HTTP_402_PAYMENT_REQUIRED,
+            )
         if admission.duplicate:
-            return Response({"error": "This run request was already admitted."}, status=status.HTTP_409_CONFLICT)
+            return Response(
+                {"error": "This run request was already admitted."},
+                status=status.HTTP_409_CONFLICT,
+            )
         definition = template.workflow_definition or {}
         input_data = request.data.get("input_data") or request.data.get("trigger") or {}
         if not isinstance(input_data, dict):
@@ -142,6 +174,7 @@ class WorkflowTemplateViewSet(viewsets.ModelViewSet):
                 user=request.user,
             )
             from billing.context import billing_scope
+
             with billing_scope(workspace_id, run_id):
                 result = executor.execute()
         except WorkflowExecutionError as e:
@@ -182,11 +215,21 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
         self._require_editor()
         workflow = serializer.save(user=self.request.user)
         from orchestration_contracts.product_control import record_product_event
-        workspace_id = self.request.headers.get("X-Workspace-ID") or self.request.user.workspace_memberships.values_list("workspace_id", flat=True).first()
+
+        workspace_id = (
+            self.request.headers.get("X-Workspace-ID")
+            or self.request.user.workspace_memberships.values_list(
+                "workspace_id", flat=True
+            ).first()
+        )
         if workspace_id:
-            record_product_event(workspace_id=workspace_id, event_type="workflow_created",
-                event_key=f"workflow_created:{workflow.pk}", actor=self.request.user,
-                properties={"workflow_id": str(workflow.pk)})
+            record_product_event(
+                workspace_id=workspace_id,
+                event_type="workflow_created",
+                event_key=f"workflow_created:{workflow.pk}",
+                actor=self.request.user,
+                properties={"workflow_id": str(workflow.pk)},
+            )
 
     def perform_update(self, serializer):
         self._require_editor()
@@ -239,7 +282,13 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
         )
 
         from .validation import validate_definition
-        workflow = VisualWorkflow.objects.select_for_update().filter(user=request.user).filter(pk=pk).first()
+
+        workflow = (
+            VisualWorkflow.objects.select_for_update()
+            .filter(user=request.user)
+            .filter(pk=pk)
+            .first()
+        )
         if not workflow:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         try:
@@ -248,14 +297,32 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
             expected_revision = -1
         if expected_revision != workflow.draft_revision:
             from authentication.audit_stream import append_event
-            origin_workspace_id = request.user.workspace_memberships.values_list("workspace_id", flat=True).first()
-            append_event(event_type="workflow.publish_blocked", action="workflow_publish_blocked",
-                         user=request.user, workspace_id=origin_workspace_id, outcome="blocked",
-                         severity="warning", target_type="workflow", target_id=workflow.pk,
-                         metadata={"reason": "stale_draft_revision", "expected_revision": expected_revision,
-                                   "current_revision": workflow.draft_revision})
-            return Response({"error": "Draft changed since evaluation. Save and evaluate the current revision before publishing.",
-                             "current_revision": workflow.draft_revision}, status=status.HTTP_409_CONFLICT)
+
+            origin_workspace_id = request.user.workspace_memberships.values_list(
+                "workspace_id", flat=True
+            ).first()
+            append_event(
+                event_type="workflow.publish_blocked",
+                action="workflow_publish_blocked",
+                user=request.user,
+                workspace_id=origin_workspace_id,
+                outcome="blocked",
+                severity="warning",
+                target_type="workflow",
+                target_id=workflow.pk,
+                metadata={
+                    "reason": "stale_draft_revision",
+                    "expected_revision": expected_revision,
+                    "current_revision": workflow.draft_revision,
+                },
+            )
+            return Response(
+                {
+                    "error": "Draft changed since evaluation. Save and evaluate the current revision before publishing.",
+                    "current_revision": workflow.draft_revision,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         errors = validate_definition(
             workflow.nodes, workflow.edges, request.user, workflow.settings
         )
@@ -265,37 +332,99 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
             )
         snapshot = snapshot_for_workflow(workflow)
         digest = snapshot_hash(snapshot)
-        workspace_id = request.data.get("workspace_id") or request.headers.get("X-Workspace-ID")
+        workspace_id = request.data.get("workspace_id") or request.headers.get(
+            "X-Workspace-ID"
+        )
         from authentication.models import WorkspaceMembership
-        membership = WorkspaceMembership.objects.select_for_update().filter(user=request.user, workspace_id=workspace_id,
-                                                         role__in=("admin", "member")).first()
+
+        membership = (
+            WorkspaceMembership.objects.select_for_update()
+            .filter(
+                user=request.user,
+                workspace_id=workspace_id,
+                role__in=("admin", "member"),
+            )
+            .first()
+        )
         if not membership:
             from authentication.audit_stream import append_event
-            origin_workspace_id = request.user.workspace_memberships.values_list("workspace_id", flat=True).first()
-            append_event(event_type="security.cross_tenant_idor", action="workflow_publish_denied",
-                         user=request.user, workspace_id=origin_workspace_id, outcome="denied", severity="high", target_type="workflow",
-                         target_id=pk, metadata={"reason": "workspace_membership_required", "requested_workspace_id": workspace_id})
-            return Response({"error": "Select an authorized workspace before publishing."}, status=status.HTTP_403_FORBIDDEN)
+
+            origin_workspace_id = request.user.workspace_memberships.values_list(
+                "workspace_id", flat=True
+            ).first()
+            append_event(
+                event_type="security.cross_tenant_idor",
+                action="workflow_publish_denied",
+                user=request.user,
+                workspace_id=origin_workspace_id,
+                outcome="denied",
+                severity="high",
+                target_type="workflow",
+                target_id=pk,
+                metadata={
+                    "reason": "workspace_membership_required",
+                    "requested_workspace_id": workspace_id,
+                },
+            )
+            return Response(
+                {"error": "Select an authorized workspace before publishing."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         from orchestration_contracts.product_control import feature_enabled
+
         if not feature_enabled("policy_gates", membership.workspace_id):
-            return Response({"error": "Publishing is paused while workspace policy gates are disabled."}, status=503)
+            return Response(
+                {
+                    "error": "Publishing is paused while workspace policy gates are disabled."
+                },
+                status=503,
+            )
         gate_result = release_gate_decision(workflow, membership.workspace, digest)
         if not gate_result["allowed"]:
             from authentication.audit_stream import append_event
-            append_event(event_type="workflow.publish_blocked", action="workflow_publish_blocked",
-                         user=request.user, workspace_id=membership.workspace_id, outcome="blocked",
-                         severity="high", target_type="workflow", target_id=workflow.pk,
-                         correlation_id=digest, metadata={"revision": workflow.draft_revision,
-                                                         "gate_reasons": gate_result.get("reasons", [])})
-            return Response({"error": "Release gate blocked publish.", "release_gate": gate_result}, status=status.HTTP_409_CONFLICT)
-        version = workflow.version_history.filter(nodes_snapshot=snapshot["nodes"], edges_snapshot=snapshot["edges"],
-                    variables_snapshot=snapshot["variables"], settings_snapshot=snapshot["settings"]).first()
+
+            append_event(
+                event_type="workflow.publish_blocked",
+                action="workflow_publish_blocked",
+                user=request.user,
+                workspace_id=membership.workspace_id,
+                outcome="blocked",
+                severity="high",
+                target_type="workflow",
+                target_id=workflow.pk,
+                correlation_id=digest,
+                metadata={
+                    "revision": workflow.draft_revision,
+                    "gate_reasons": gate_result.get("reasons", []),
+                },
+            )
+            return Response(
+                {"error": "Release gate blocked publish.", "release_gate": gate_result},
+                status=status.HTTP_409_CONFLICT,
+            )
+        version = workflow.version_history.filter(
+            nodes_snapshot=snapshot["nodes"],
+            edges_snapshot=snapshot["edges"],
+            variables_snapshot=snapshot["variables"],
+            settings_snapshot=snapshot["settings"],
+        ).first()
         if not version:
-            number = (workflow.version_history.order_by("-version_number").values_list("version_number", flat=True).first() or 0) + 1
-            version = WorkflowVersion.objects.create(workflow=workflow, version_number=number,
-                nodes_snapshot=snapshot["nodes"], edges_snapshot=snapshot["edges"],
-                variables_snapshot=snapshot["variables"], settings_snapshot=snapshot["settings"],
-                change_description=request.data.get("change_description", "Published"), created_by=request.user)
+            number = (
+                workflow.version_history.order_by("-version_number")
+                .values_list("version_number", flat=True)
+                .first()
+                or 0
+            ) + 1
+            version = WorkflowVersion.objects.create(
+                workflow=workflow,
+                version_number=number,
+                nodes_snapshot=snapshot["nodes"],
+                edges_snapshot=snapshot["edges"],
+                variables_snapshot=snapshot["variables"],
+                settings_snapshot=snapshot["settings"],
+                change_description=request.data.get("change_description", "Published"),
+                created_by=request.user,
+            )
         workflow.version = version.version_number
         workflow.published_version = version
         workflow.status = "active"
@@ -303,18 +432,33 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
             update_fields=["version", "published_version", "status", "updated_at"]
         )
         from authentication.audit_stream import append_event
-        append_event(event_type="workflow.published", action="workflow_published",
-                     user=request.user, workspace_id=membership.workspace_id, target_type="workflow",
-                     target_id=workflow.pk, correlation_id=digest,
-                     metadata={"version_id": str(version.pk), "revision": workflow.draft_revision,
-                               "snapshot_hash": digest})
+
+        append_event(
+            event_type="workflow.published",
+            action="workflow_published",
+            user=request.user,
+            workspace_id=membership.workspace_id,
+            target_type="workflow",
+            target_id=workflow.pk,
+            correlation_id=digest,
+            metadata={
+                "version_id": str(version.pk),
+                "revision": workflow.draft_revision,
+                "snapshot_hash": digest,
+            },
+        )
         from orchestration_contracts.product_control import record_product_event
-        record_product_event(workspace_id=membership.workspace_id, event_type="published_safe_version",
-            event_key=f"published_safe_version:{version.pk}", actor=request.user,
-            properties={"workflow_id": str(workflow.pk), "version_id": str(version.pk)})
+
+        record_product_event(
+            workspace_id=membership.workspace_id,
+            event_type="published_safe_version",
+            event_key=f"published_safe_version:{version.pk}",
+            actor=request.user,
+            properties={"workflow_id": str(workflow.pk), "version_id": str(version.pk)},
+        )
         return Response(
             {**WorkflowVersionSerializer(version).data, "release_gate": gate_result},
-            status=status.HTTP_201_CREATED
+            status=status.HTTP_201_CREATED,
         )
 
     @action(detail=True, methods=["post"])
@@ -336,19 +480,30 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        memberships = request.user.workspace_memberships.filter(role__in=("admin", "member"))
-        selected_workspace = request.headers.get("X-Workspace-ID") or request.data.get("workspace_id")
+        memberships = request.user.workspace_memberships.filter(
+            role__in=("admin", "member")
+        )
+        selected_workspace = request.headers.get("X-Workspace-ID") or request.data.get(
+            "workspace_id"
+        )
         if selected_workspace:
             membership = memberships.filter(workspace_id=selected_workspace).first()
         else:
             candidates = list(memberships[:2])
             membership = candidates[0] if len(candidates) == 1 else None
         if not membership:
-            return Response({"error": "Select an authorized workspace before previewing this workflow."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {
+                    "error": "Select an authorized workspace before previewing this workflow."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         from orchestration_contracts.product_control import feature_enabled
+
         if not feature_enabled("durable_run_engine", membership.workspace_id):
-            return Response({"error": "New durable runs are paused for this workspace."}, status=503)
+            return Response(
+                {"error": "New durable runs are paused for this workspace."}, status=503
+            )
         from agents.services.workflow_executor import VisualWorkflowExecutor
 
         definition = {"nodes": nodes, "edges": edges}
@@ -408,7 +563,10 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
         run_id = uuid.uuid4()
         idempotency_key = request.headers.get("Idempotency-Key", "")
         if not idempotency_key or len(idempotency_key) > 200:
-            return Response({"error": "A unique Idempotency-Key header is required."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"error": "A unique Idempotency-Key header is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             with transaction.atomic():
                 admission = admit_usage(
@@ -438,7 +596,12 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
                 )
         except QuotaExceeded as exc:
             return Response(
-                {"error": "Usage limit reached", "metric": exc.metric, "used": exc.used, "limit": exc.limit},
+                {
+                    "error": "Usage limit reached",
+                    "metric": exc.metric,
+                    "used": exc.used,
+                    "limit": exc.limit,
+                },
                 status=status.HTTP_402_PAYMENT_REQUIRED,
             )
 
@@ -465,9 +628,12 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
             if execution.status in ("completed", "failed", "cancelled"):
                 try:
                     from orchestration_contracts.provenance import capture_run_manifest
+
                     capture_run_manifest(execution)
                 except Exception:
-                    logger.exception("Run provenance capture failed for run %s", execution.pk)
+                    logger.exception(
+                        "Run provenance capture failed for run %s", execution.pk
+                    )
 
             # Build workflow definition from visual workflow
             # Initial context for execution
@@ -479,7 +645,9 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
                 if not membership:
                     return
                 safe_entry = WorkflowExecutionSerializer._sanitize(entry)
-                append_run_event(execution, "step." + str(entry.get("status", "unknown")), safe_entry)
+                append_run_event(
+                    execution, "step." + str(entry.get("status", "unknown")), safe_entry
+                )
                 started = (
                     datetime.fromisoformat(entry["started_at"])
                     if entry.get("started_at")
@@ -532,9 +700,17 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
             execution.completed_at = (
                 None if execution.status == "awaiting_approval" else timezone.now()
             )
-            execution.duration_ms = int(
-                ((execution.completed_at or timezone.now()) - execution.started_at).total_seconds() * 1000
-            ) if execution.started_at else None
+            execution.duration_ms = (
+                int(
+                    (
+                        (execution.completed_at or timezone.now())
+                        - execution.started_at
+                    ).total_seconds()
+                    * 1000
+                )
+                if execution.started_at
+                else None
+            )
             execution.output_data = {
                 **result.get("context", {}),
                 "_execution_log": result.get("log", []),
@@ -622,21 +798,35 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
             except Exception:  # noqa: BLE001, S110
                 pass
             execution.save()
-            append_run_event(execution, "run." + execution.status, {
-                "status": execution.status,
-                "duration_ms": execution.duration_ms,
-                "error_category": execution.error_category or None,
-            })
+            append_run_event(
+                execution,
+                "run." + execution.status,
+                {
+                    "status": execution.status,
+                    "duration_ms": execution.duration_ms,
+                    "error_category": execution.error_category or None,
+                },
+            )
             if execution.status == "completed":
                 from orchestration_contracts.models import ProductEvent
                 from orchestration_contracts.product_control import record_product_event
-                first_completion = not ProductEvent.objects.filter(workspace_id=execution.workspace_id,
-                    event_type="run_completed").exists()
-                record_product_event(workspace_id=execution.workspace_id, event_type="run_completed",
-                    event_key=f"run_completed:{execution.pk}", actor=request.user,
-                    properties={"workflow_id": str(workflow.pk), "run_id": str(execution.pk),
-                                "status": execution.status, "duration_ms": execution.duration_ms or 0,
-                                "category": "first_run" if first_completion else "repeat_run"})
+
+                first_completion = not ProductEvent.objects.filter(
+                    workspace_id=execution.workspace_id, event_type="run_completed"
+                ).exists()
+                record_product_event(
+                    workspace_id=execution.workspace_id,
+                    event_type="run_completed",
+                    event_key=f"run_completed:{execution.pk}",
+                    actor=request.user,
+                    properties={
+                        "workflow_id": str(workflow.pk),
+                        "run_id": str(execution.pk),
+                        "status": execution.status,
+                        "duration_ms": execution.duration_ms or 0,
+                        "category": "first_run" if first_completion else "repeat_run",
+                    },
+                )
             logger.info(
                 "run_finished correlation_id=%s workspace_id=%s status=%s duration_ms=%s",
                 execution.pk,
@@ -646,6 +836,7 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
             )
 
             from billing.usage import release_run
+
             release_run(membership.workspace_id, run_id)
 
             serializer = WorkflowExecutionSerializer(execution)
@@ -654,13 +845,24 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
         except Exception as e:  # noqa: BLE001
             execution.status = "failed"
             execution.completed_at = timezone.now()
-            execution.duration_ms = int((execution.completed_at - execution.started_at).total_seconds() * 1000) if execution.started_at else None
+            execution.duration_ms = (
+                int(
+                    (execution.completed_at - execution.started_at).total_seconds()
+                    * 1000
+                )
+                if execution.started_at
+                else None
+            )
             execution.error_message = str(e)
             execution.save()
             try:
                 from orchestration_contracts.run_events import append_run_event
 
-                append_run_event(execution, "run.failed", {"status": "failed", "error_type": type(e).__name__})
+                append_run_event(
+                    execution,
+                    "run.failed",
+                    {"status": "failed", "error_type": type(e).__name__},
+                )
                 logger.exception(
                     "run_failed correlation_id=%s workspace_id=%s error_type=%s",
                     execution.pk,
@@ -668,8 +870,11 @@ class VisualWorkflowViewSet(viewsets.ModelViewSet):
                     type(e).__name__,
                 )
             except Exception:
-                logger.exception("run_failure_event_persist_failed correlation_id=%s", execution.pk)
+                logger.exception(
+                    "run_failure_event_persist_failed correlation_id=%s", execution.pk
+                )
             from billing.usage import release_run
+
             release_run(membership.workspace_id, run_id)
 
             return Response(
@@ -932,10 +1137,19 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
         observed_at = timezone.now()
         started_for_health = execution.started_at
         elapsed_ms = (
-            int(((execution.completed_at or observed_at) - started_for_health).total_seconds() * 1000)
-            if started_for_health else None
+            int(
+                (
+                    (execution.completed_at or observed_at) - started_for_health
+                ).total_seconds()
+                * 1000
+            )
+            if started_for_health
+            else None
         )
-        queue_wait_ms = int(((started_for_health or observed_at) - execution.created_at).total_seconds() * 1000)
+        queue_wait_ms = int(
+            ((started_for_health or observed_at) - execution.created_at).total_seconds()
+            * 1000
+        )
         events = list(
             event_qs.filter(sequence__gt=(0 if cursor_reset else after))[:page_size]
         )
@@ -969,12 +1183,14 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
                     "status": attempt.status,
                     "started_at": attempt.started_at,
                     "ended_at": attempt.finished_at,
-                    "latency_ms": int(
-                        (attempt.finished_at - attempt.started_at).total_seconds()
-                        * 1000
-                    )
-                    if attempt.started_at and attempt.finished_at
-                    else None,
+                    "latency_ms": (
+                        int(
+                            (attempt.finished_at - attempt.started_at).total_seconds()
+                            * 1000
+                        )
+                        if attempt.started_at and attempt.finished_at
+                        else None
+                    ),
                     "error_category": "unknown" if attempt.error_message else None,
                     "error": WorkflowExecutionSerializer._sanitize(
                         attempt.error_message
@@ -1096,7 +1312,9 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
                 "has_more": len(events) == page_size,
                 "cursor_reset": cursor_reset,
                 "event_snapshot_status": execution.status,
-                "event_snapshot_updated_at": execution.completed_at or execution.started_at or execution.created_at,
+                "event_snapshot_updated_at": execution.completed_at
+                or execution.started_at
+                or execution.created_at,
                 "health": {
                     "correlation_id": str(execution.pk),
                     "status": execution.status,
@@ -1104,9 +1322,23 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
                     "queue_wait_ms": max(queue_wait_ms, 0),
                     "last_event_id": str(latest_event.pk) if latest_event else None,
                     "last_event_sequence": latest_event.sequence if latest_event else 0,
-                    "event_freshness_ms": max(int((observed_at - latest_event.created_at).total_seconds() * 1000), 0) if latest_event else None,
+                    "event_freshness_ms": (
+                        max(
+                            int(
+                                (observed_at - latest_event.created_at).total_seconds()
+                                * 1000
+                            ),
+                            0,
+                        )
+                        if latest_event
+                        else None
+                    ),
                     "observed_at": observed_at,
-                    "cost_evidence": "unavailable" if not (execution.output_data or {}).get("_execution_log") else "inspect step records; estimates are not charged totals",
+                    "cost_evidence": (
+                        "unavailable"
+                        if not (execution.output_data or {}).get("_execution_log")
+                        else "inspect step records; estimates are not charged totals"
+                    ),
                 },
                 "approvals": [
                     {
@@ -1150,13 +1382,29 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             capture_run_manifest,
             verify_event_chain,
         )
+
         manifest = capture_run_manifest(execution)
         event_rows = list(RunEvent.objects.filter(run=execution).order_by("sequence"))
-        events = [{"sequence": e.sequence, "event_type": e.event_type, "previous_hash": e.previous_hash, "integrity_hash": e.integrity_hash} for e in event_rows]
-        return Response({"manifest": manifest.manifest, "integrity_hash": manifest.integrity_hash,
-                         "hash_valid": canonical_hash(manifest.manifest) == manifest.integrity_hash,
-                         "events": events, "event_chain_valid": verify_event_chain(event_rows),
-                         "provenance_url": request.build_absolute_uri()})
+        events = [
+            {
+                "sequence": e.sequence,
+                "event_type": e.event_type,
+                "previous_hash": e.previous_hash,
+                "integrity_hash": e.integrity_hash,
+            }
+            for e in event_rows
+        ]
+        return Response(
+            {
+                "manifest": manifest.manifest,
+                "integrity_hash": manifest.integrity_hash,
+                "hash_valid": canonical_hash(manifest.manifest)
+                == manifest.integrity_hash,
+                "events": events,
+                "event_chain_valid": verify_event_chain(event_rows),
+                "provenance_url": request.build_absolute_uri(),
+            }
+        )
 
     @action(detail=True, methods=["post"])
     def compare_effects(self, request, pk=None):
@@ -1172,43 +1420,107 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
 
         baseline_run = self.get_object()
         from orchestration_contracts.product_control import feature_enabled
+
         if not feature_enabled("impact_diff", baseline_run.workspace_id):
-            return Response({"error": "Impact comparison is temporarily disabled for this workspace."}, status=503)
-        replay = ReplayJob.objects.filter(pk=request.data.get("candidate_replay_id"), workspace_id=baseline_run.workspace_id,
-                                          source_run=baseline_run, status__in=("completed", "blocked")).first()
+            return Response(
+                {
+                    "error": "Impact comparison is temporarily disabled for this workspace."
+                },
+                status=503,
+            )
+        replay = ReplayJob.objects.filter(
+            pk=request.data.get("candidate_replay_id"),
+            workspace_id=baseline_run.workspace_id,
+            source_run=baseline_run,
+            status__in=("completed", "blocked"),
+        ).first()
         if not replay:
-            return Response({"error": "Completed candidate replay is unavailable for this run."}, status=status.HTTP_404_NOT_FOUND)
+            return Response(
+                {"error": "Completed candidate replay is unavailable for this run."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         baseline = capture_run_manifest(baseline_run)
-        if canonical_hash(baseline.manifest) != baseline.integrity_hash or canonical_hash(replay.result_manifest) != replay.result_manifest_hash:
-            return Response({"error": "A replay or baseline manifest failed integrity verification."}, status=status.HTTP_409_CONFLICT)
+        if (
+            canonical_hash(baseline.manifest) != baseline.integrity_hash
+            or canonical_hash(replay.result_manifest) != replay.result_manifest_hash
+        ):
+            return Response(
+                {
+                    "error": "A replay or baseline manifest failed integrity verification."
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         from orchestration_contracts.product_control import record_product_event
-        record_product_event(workspace_id=baseline_run.workspace_id, event_type="diff_viewed",
-            event_key=f"diff_viewed:{baseline_run.pk}:{replay.pk}", actor=request.user,
-            properties={"workflow_id": str(baseline_run.workflow_id), "run_id": str(baseline_run.pk)})
-        candidate = {"manifest_schema": baseline.schema_version,
-                     "proposed_effects": replay.result_manifest.get("proposed_effects", []),
-                     "replay_manifest_hash": replay.result_manifest_hash}
+
+        record_product_event(
+            workspace_id=baseline_run.workspace_id,
+            event_type="diff_viewed",
+            event_key=f"diff_viewed:{baseline_run.pk}:{replay.pk}",
+            actor=request.user,
+            properties={
+                "workflow_id": str(baseline_run.workflow_id),
+                "run_id": str(baseline_run.pk),
+            },
+        )
+        candidate = {
+            "manifest_schema": baseline.schema_version,
+            "proposed_effects": replay.result_manifest.get("proposed_effects", []),
+            "replay_manifest_hash": replay.result_manifest_hash,
+        }
         diff = compare_manifests(baseline.manifest, candidate)
-        diff["baseline"] = {"run_id": str(baseline_run.pk), "manifest_hash": baseline.integrity_hash,
-                            "source": f"/workflow-builder/api/executions/{baseline_run.pk}/manifest/"}
-        diff["candidate"] = {"replay_id": str(replay.pk), "manifest_hash": replay.result_manifest_hash,
-                             "source": f"/workflow-builder/api/replays/{replay.pk}/"}
+        diff["baseline"] = {
+            "run_id": str(baseline_run.pk),
+            "manifest_hash": baseline.integrity_hash,
+            "source": f"/workflow-builder/api/executions/{baseline_run.pk}/manifest/",
+        }
+        diff["candidate"] = {
+            "replay_id": str(replay.pk),
+            "manifest_hash": replay.result_manifest_hash,
+            "source": f"/workflow-builder/api/replays/{replay.pk}/",
+        }
         for item in diff.get("effects", []):
-            item["step_url"] = f"/workflow-builder/api/executions/{baseline_run.pk}/inspector/"
-            item["artifact_url"] = f"/workflow-builder/api/executions/{baseline_run.pk}/evidence/"
+            item["step_url"] = (
+                f"/workflow-builder/api/executions/{baseline_run.pk}/inspector/"
+            )
+            item["artifact_url"] = (
+                f"/workflow-builder/api/executions/{baseline_run.pk}/evidence/"
+            )
         diff["executed_effects"] = replay.result_manifest.get("executed_effects", [])
-        diff["actual_external_writes_executed"] = replay.result_manifest.get("external_writes_executed", False)
-        diff["output_difference"] = {"baseline_hash": baseline.manifest.get("execution", {}).get("output_hash"),
-                                      "candidate_hash": replay.result_manifest.get("candidate_output_hash")}
-        elapsed = lambda started, finished: (finished - started).total_seconds() if started and finished else None
+        diff["actual_external_writes_executed"] = replay.result_manifest.get(
+            "external_writes_executed", False
+        )
+        diff["output_difference"] = {
+            "baseline_hash": baseline.manifest.get("execution", {}).get("output_hash"),
+            "candidate_hash": replay.result_manifest.get("candidate_output_hash"),
+        }
+        elapsed = lambda started, finished: (
+            (finished - started).total_seconds() if started and finished else None
+        )
         baseline_elapsed = elapsed(baseline_run.started_at, baseline_run.completed_at)
         candidate_elapsed = elapsed(replay.started_at, replay.completed_at)
-        diff["elapsed_seconds"] = {"baseline": baseline_elapsed, "candidate": candidate_elapsed,
-                                    "delta": candidate_elapsed - baseline_elapsed if baseline_elapsed is not None and candidate_elapsed is not None else None}
-        diff["token_cost_changes"] = {"status": "unknown", "reason": "provider tokens and spend are reported only when explicitly captured in sanitized step evidence"}
-        diff["schema_difference"] = {"baseline": baseline.manifest.get("workflow", {}).get("snapshot", {}).get("schema_version"),
-                                     "candidate": replay.workflow_version.schema_version}
-        diff["broken_contracts"] = {"status": "unknown", "reason": "no output contract assertions are recorded in both manifests"}
+        diff["elapsed_seconds"] = {
+            "baseline": baseline_elapsed,
+            "candidate": candidate_elapsed,
+            "delta": (
+                candidate_elapsed - baseline_elapsed
+                if baseline_elapsed is not None and candidate_elapsed is not None
+                else None
+            ),
+        }
+        diff["token_cost_changes"] = {
+            "status": "unknown",
+            "reason": "provider tokens and spend are reported only when explicitly captured in sanitized step evidence",
+        }
+        diff["schema_difference"] = {
+            "baseline": baseline.manifest.get("workflow", {})
+            .get("snapshot", {})
+            .get("schema_version"),
+            "candidate": replay.workflow_version.schema_version,
+        }
+        diff["broken_contracts"] = {
+            "status": "unknown",
+            "reason": "no output contract assertions are recorded in both manifests",
+        }
         return Response(diff)
 
     @action(detail=True, methods=["get"])
@@ -1221,16 +1533,37 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             scrub,
             verify_event_chain,
         )
+
         manifest = capture_run_manifest(execution)
-        events = [{"sequence": e.sequence, "type": e.event_type, "payload": scrub(e.payload),
-                   "previous_hash": e.previous_hash, "integrity_hash": e.integrity_hash}
-                  for e in RunEvent.objects.filter(run=execution).order_by("sequence")]
-        bundle = {"bundle_schema": 1, "manifest": manifest.manifest, "manifest_hash": manifest.integrity_hash,
-                  "manifest_hash_valid": canonical_hash(manifest.manifest) == manifest.integrity_hash,
-                  "event_chain_valid": verify_event_chain(list(RunEvent.objects.filter(run=execution).order_by("sequence"))),
-                  "events": events, "sample_data": {"synthetic": True, "note": "Bundle contains scrubbed run data; verify source artifact links under workspace authorization."}}
+        events = [
+            {
+                "sequence": e.sequence,
+                "type": e.event_type,
+                "payload": scrub(e.payload),
+                "previous_hash": e.previous_hash,
+                "integrity_hash": e.integrity_hash,
+            }
+            for e in RunEvent.objects.filter(run=execution).order_by("sequence")
+        ]
+        bundle = {
+            "bundle_schema": 1,
+            "manifest": manifest.manifest,
+            "manifest_hash": manifest.integrity_hash,
+            "manifest_hash_valid": canonical_hash(manifest.manifest)
+            == manifest.integrity_hash,
+            "event_chain_valid": verify_event_chain(
+                list(RunEvent.objects.filter(run=execution).order_by("sequence"))
+            ),
+            "events": events,
+            "sample_data": {
+                "synthetic": True,
+                "note": "Bundle contains scrubbed run data; verify source artifact links under workspace authorization.",
+            },
+        }
         response = Response(bundle)
-        response["Content-Disposition"] = f'attachment; filename="run-{execution.pk}-evidence.json"'
+        response["Content-Disposition"] = (
+            f'attachment; filename="run-{execution.pk}-evidence.json"'
+        )
         return response
 
     @action(detail=True, methods=["get"])
@@ -1240,6 +1573,7 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             capture_run_manifest,
             evaluate_replay_fidelity,
         )
+
         manifest = capture_run_manifest(execution)
         return Response(evaluate_replay_fidelity(manifest.manifest))
 
@@ -1299,10 +1633,18 @@ class WorkflowExecutionViewSet(viewsets.ReadOnlyModelViewSet):
 
         execution.status = "cancelled"
         execution.completed_at = timezone.now()
-        execution.duration_ms = int((execution.completed_at - execution.started_at).total_seconds() * 1000) if execution.started_at else None
+        execution.duration_ms = (
+            int((execution.completed_at - execution.started_at).total_seconds() * 1000)
+            if execution.started_at
+            else None
+        )
         execution.save()
         from orchestration_contracts.run_events import append_run_event
 
-        append_run_event(execution, "run.cancelled", {"status": "cancelled", "duration_ms": execution.duration_ms})
+        append_run_event(
+            execution,
+            "run.cancelled",
+            {"status": "cancelled", "duration_ms": execution.duration_ms},
+        )
 
         return Response({"status": "cancelled"})

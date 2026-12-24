@@ -3,8 +3,8 @@ Advanced Multi-Model Intelligence Service
 Supports dynamic model switching and orchestration across Groq, OpenAI, and Anthropic
 """
 
-import logging
 import json
+import logging
 import os
 import time
 import uuid
@@ -465,7 +465,9 @@ class MultiModelOrchestrator:
 
                 workspace_id, run_id = current_billing_scope()
                 if workspace_id and stream:
-                    raise RuntimeError("Streaming is disabled for metered workspaces until provider usage can be settled reliably.")
+                    raise RuntimeError(
+                        "Streaming is disabled for metered workspaces until provider usage can be settled reliably."
+                    )
                 if workspace_id:
                     reservation_key = str(uuid.uuid4())
                     reserve_ai_tokens(
@@ -493,17 +495,26 @@ class MultiModelOrchestrator:
                     raise ValueError(f"Unsupported provider: {provider}")
 
                 if reservation_key:
-                    total_tokens = int((result.get("usage") or {}).get("total_tokens") or 0)
+                    total_tokens = int(
+                        (result.get("usage") or {}).get("total_tokens") or 0
+                    )
                     if total_tokens <= 0:
-                        raise RuntimeError("Provider response omitted usage required for billing.")
+                        raise RuntimeError(
+                            "Provider response omitted usage required for billing."
+                        )
                     from billing.usage import settle_ai_tokens
 
-                    settle_ai_tokens(reservation_key, total_tokens, provider=provider.value, tool=model)
+                    settle_ai_tokens(
+                        reservation_key,
+                        total_tokens,
+                        provider=provider.value,
+                        tool=model,
+                    )
 
                 logger.info(f"Successfully executed {provider.value}/{model}")
                 return result
 
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 if reservation_key:
                     try:
                         from billing.usage import release_ai_reservation

@@ -17,14 +17,21 @@ class PublicDocumentDemoTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.data["demo"])
         self.assertEqual(response.data["run"]["status"], "completed")
-        self.assertEqual(response.data["run"]["fields"]["vendor"]["value"], "Cedar Peak Supplies")
+        self.assertEqual(
+            response.data["run"]["fields"]["vendor"]["value"], "Cedar Peak Supplies"
+        )
         self.assertEqual(response.data["run"]["fields"]["total"]["value"], "$70.50")
-        self.assertEqual(response.data["action_impact"], {
-            "proposed_external_effects": 0,
-            "executed_external_effects": 0,
-            "write_denied": True,
-        })
-        self.assertEqual(response.data["retention"], "response_only_no_server_persistence")
+        self.assertEqual(
+            response.data["action_impact"],
+            {
+                "proposed_external_effects": 0,
+                "executed_external_effects": 0,
+                "write_denied": True,
+            },
+        )
+        self.assertEqual(
+            response.data["retention"], "response_only_no_server_persistence"
+        )
         self.assertEqual(DocumentWorkflowCase.objects.count(), 0)
         self.assertNotIn("source_base64", str(response.data))
 

@@ -202,9 +202,9 @@ def track_groq_call(model: str):
                             usage["prompt_tokens"]
                         )
                     if "completion_tokens" in usage:
-                        groq_tokens_used.labels(model=model_bucket, type="completion").inc(
-                            usage["completion_tokens"]
-                        )
+                        groq_tokens_used.labels(
+                            model=model_bucket, type="completion"
+                        ).inc(usage["completion_tokens"])
 
                 return result
             except Exception as e:
@@ -234,7 +234,11 @@ def _model_bucket(model):
     """Only the configured default model is a metric label; custom values collapse."""
     from django.conf import settings
 
-    return "configured" if str(model) == str(settings.GROQ_CONFIG.get("MODEL", "")) else "other"
+    return (
+        "configured"
+        if str(model) == str(settings.GROQ_CONFIG.get("MODEL", ""))
+        else "other"
+    )
 
 
 def track_cache_access(cache_type: str = "default"):

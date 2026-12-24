@@ -1,7 +1,7 @@
 """Request-local billing attribution for measured provider usage."""
 
-from contextvars import ContextVar
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 _workspace_id = ContextVar("billing_workspace_id", default=None)
 _run_id = ContextVar("billing_run_id", default=None)

@@ -132,7 +132,9 @@ class GDPRComplianceService:
             for c in consents
         ]
 
-    def export_user_data(self, user_id: str, *, include_pii: bool = False) -> dict[str, Any]:
+    def export_user_data(
+        self, user_id: str, *, include_pii: bool = False
+    ) -> dict[str, Any]:
         """
         Export all user data (GDPR Right to Data Portability)
 
@@ -153,17 +155,29 @@ class GDPRComplianceService:
             if include_pii:
                 from authentication.models import UserConsent
 
-                consent = UserConsent.objects.filter(
-                    user=user, consent_type="data_export_pii", granted=True
-                ).order_by("-created_at").first()
-                if not consent or (consent.expires_at and consent.expires_at <= timezone.now()):
-                    raise PermissionError("Explicit current consent is required to include direct identifiers in this export.")
+                consent = (
+                    UserConsent.objects.filter(
+                        user=user, consent_type="data_export_pii", granted=True
+                    )
+                    .order_by("-created_at")
+                    .first()
+                )
+                if not consent or (
+                    consent.expires_at and consent.expires_at <= timezone.now()
+                ):
+                    raise PermissionError(
+                        "Explicit current consent is required to include direct identifiers in this export."
+                    )
 
             user_data = {
                 "user": {
                     "id": str(user.id),
                     "username": user.username,
-                    "email": user.email if include_pii else "[OMITTED: explicit export consent not recorded]",
+                    "email": (
+                        user.email
+                        if include_pii
+                        else "[OMITTED: explicit export consent not recorded]"
+                    ),
                     "created_at": user.date_joined.isoformat(),
                     "role": user.role,
                     "subscription_tier": user.subscription_tier,
@@ -201,9 +215,13 @@ class GDPRComplianceService:
             # Create export record
             from datetime import timedelta
 
-            export_days = max(1, int(getattr(settings, "DATA_EXPORT_RETENTION_DAYS", 7)))
+            export_days = max(
+                1, int(getattr(settings, "DATA_EXPORT_RETENTION_DAYS", 7))
+            )
             export = UserDataExport.objects.create(
-                user=user, data=user_data, status="completed",
+                user=user,
+                data=user_data,
+                status="completed",
                 expires_at=timezone.now() + timedelta(days=export_days),
             )
 
@@ -326,7 +344,11 @@ class GDPRComplianceService:
         if expired_export_count:
             expired_exports.delete()
 
-        return {"deleted_sessions": count, "deleted_exports": expired_export_count, "cutoff_date": cutoff_date.isoformat()}
+        return {
+            "deleted_sessions": count,
+            "deleted_exports": expired_export_count,
+            "cutoff_date": cutoff_date.isoformat(),
+        }
 
     def encrypt_sensitive_field(self, data: str) -> str:
         """Encrypt sensitive field"""

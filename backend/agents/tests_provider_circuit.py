@@ -8,7 +8,12 @@ from agents.task_scheduling import workspace_agent_queue
 
 
 @override_settings(
-    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "provider-circuit-tests"}},
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "provider-circuit-tests",
+        }
+    },
     PROVIDER_CIRCUIT_FAILURE_THRESHOLD=2,
     PROVIDER_CIRCUIT_FAILURE_WINDOW_SECONDS=60,
     PROVIDER_CIRCUIT_COOLDOWN_SECONDS=5,
@@ -27,7 +32,10 @@ class ProviderCircuitTests(SimpleTestCase):
         self.assertEqual(operation.call_count, 2)
 
     def test_rate_limit_honors_retry_after_without_sleeping(self):
-        result = call("mock-429", lambda: {"status": "error", "status_code": 429, "retry_after": 17})
+        result = call(
+            "mock-429",
+            lambda: {"status": "error", "status_code": 429, "retry_after": 17},
+        )
         self.assertEqual(result["retry_after"], 17)
         with self.assertRaises(ProviderCircuitOpen):
             call("mock-429", Mock())

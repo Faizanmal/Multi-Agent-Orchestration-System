@@ -505,7 +505,9 @@ class WorkflowEngine:
         title = config.get("title", "Workflow Update")
         channels = config.get("channels", ["in_app"])
         notification_type = config.get("notification_type", "info")
-        if not isinstance(channels, list) or any(channel != "in_app" for channel in channels):
+        if not isinstance(channels, list) or any(
+            channel != "in_app" for channel in channels
+        ):
             return {
                 "status": "blocked",
                 "message": "External notification actions require the Action Gateway.",
@@ -534,11 +536,17 @@ class WorkflowEngine:
                         },
                     ),
                 )
-                logger.info("In-app workflow notification recorded for user_id=%s", user_id)
+                logger.info(
+                    "In-app workflow notification recorded for user_id=%s", user_id
+                )
             except Exception as e:  # noqa: BLE001
-                logger.warning("In-app workflow notification failed (%s).", type(e).__name__)
+                logger.warning(
+                    "In-app workflow notification failed (%s).", type(e).__name__
+                )
         else:
-            logger.info("Workflow notification skipped because there is no user context.")
+            logger.info(
+                "Workflow notification skipped because there is no user context."
+            )
 
         return {
             "title": title,

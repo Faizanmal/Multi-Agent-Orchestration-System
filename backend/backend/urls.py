@@ -30,7 +30,11 @@ urlpatterns = [
     path("health/status/", health_views.system_status, name="system_status"),
     path("health/ready/", health_views.readiness_check, name="readiness"),
     path("health/live/", health_views.liveness_check, name="liveness"),
-    path("health/operations/runs/", RunObservabilityView.as_view(), name="run-observability"),
+    path(
+        "health/operations/runs/",
+        RunObservabilityView.as_view(),
+        name="run-observability",
+    ),
     path("agents/", include("agents.urls")),
     path("mcp/", include("Mcp_Integration.urls")),
     path("models/", include("models.urls")),

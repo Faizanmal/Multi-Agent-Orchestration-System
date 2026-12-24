@@ -258,9 +258,7 @@ class ProductControlTests(TestCase):
         self.assertIsNone(payload["false_block_rate"])
         self.assertIn("false_block_rate", payload["unknown_metrics"])
         self.assertNotIn("time_to_recover_ms", payload["unknown_metrics"])
-        self.assertFalse(
-            payload["canary_comparison"]["stages"][0]["sample_size_ok"]
-        )
+        self.assertFalse(payload["canary_comparison"]["stages"][0]["sample_size_ok"])
         self.assertIn(
             "tenant_isolation_leak", payload["canary_comparison"]["stop_conditions"]
         )

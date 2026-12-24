@@ -15,14 +15,20 @@ class HealthViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["alive"], True)
 
-    @patch("agents.health_views.connection.cursor", side_effect=RuntimeError("postgres://user:secret@db.internal"))
+    @patch(
+        "agents.health_views.connection.cursor",
+        side_effect=RuntimeError("postgres://user:secret@db.internal"),
+    )
     def test_health_failure_does_not_disclose_database_error(self, _cursor):
         response = health_views.health_check(self.factory.get("/health/"))
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.data["error"], "dependency_check_failed")
         self.assertNotIn("secret", str(response.data))
 
-    @patch("agents.health_views.connection.cursor", side_effect=RuntimeError("redis://:secret@cache.internal"))
+    @patch(
+        "agents.health_views.connection.cursor",
+        side_effect=RuntimeError("redis://:secret@cache.internal"),
+    )
     def test_readiness_failure_does_not_disclose_dependency_error(self, _cursor):
         response = health_views.readiness_check(self.factory.get("/health/ready/"))
         self.assertEqual(response.status_code, 503)

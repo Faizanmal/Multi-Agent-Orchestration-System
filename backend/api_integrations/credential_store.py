@@ -55,8 +55,18 @@ def store_credentials(connection: IntegrationConnection, values: dict) -> None:
 
 
 def authorized_credentials(
-    *, connection_id, run_workspace_id, tool_name, action, mode="live", estimated_cost=None,
-    resource=None, fields=None, risk_level="low", run_id=None, actor=None
+    *,
+    connection_id,
+    run_workspace_id,
+    tool_name,
+    action,
+    mode="live",
+    estimated_cost=None,
+    resource=None,
+    fields=None,
+    risk_level="low",
+    run_id=None,
+    actor=None,
 ) -> tuple[IntegrationConnection, dict]:
     connection = authorize_connection_tool(
         connection_id=connection_id,
@@ -132,9 +142,15 @@ def rotate_connection_key(
         target_key_id = getattr(settings, "CREDENTIALS_FERNET_KEY_ID", "credentials-v1")
         target_key = keyring.get(target_key_id)
         if not old_key or not target_key:
-            raise RuntimeError("Current and active Fernet keys must be present in the keyring.")
-        raw = Fernet(old_key.encode()).decrypt(connection.encrypted_credentials.encode())
-        connection.encrypted_credentials = Fernet(target_key.encode()).encrypt(raw).decode()
+            raise RuntimeError(
+                "Current and active Fernet keys must be present in the keyring."
+            )
+        raw = Fernet(old_key.encode()).decrypt(
+            connection.encrypted_credentials.encode()
+        )
+        connection.encrypted_credentials = (
+            Fernet(target_key.encode()).encrypt(raw).decode()
+        )
         connection.credential_key_id = target_key_id
     connection.save(
         update_fields=["encrypted_credentials", "credential_key_id", "updated_at"]
@@ -159,7 +175,9 @@ def _fernet_keyring():
         "CREDENTIALS_FERNET_KEY", ""
     )
     if single:
-        return {getattr(settings, "CREDENTIALS_FERNET_KEY_ID", "credentials-v1"): single}
+        return {
+            getattr(settings, "CREDENTIALS_FERNET_KEY_ID", "credentials-v1"): single
+        }
     return {}
 
 

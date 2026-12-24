@@ -1,5 +1,10 @@
 from django.urls import path
-from .product_views import AnalyticsPreferenceView, FeatureFlagsView, ProductAnalyticsDashboardView
+
+from .product_views import (
+    AnalyticsPreferenceView,
+    FeatureFlagsView,
+    ProductAnalyticsDashboardView,
+)
 
 urlpatterns = [
     path("feature-flags/", FeatureFlagsView.as_view()),

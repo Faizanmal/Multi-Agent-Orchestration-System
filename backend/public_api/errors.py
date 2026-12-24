@@ -22,4 +22,3 @@ def public_api_exception_handler(exc, context):
         error = {"code": code, "message": message}
     response.data = {"error": error}
     return response
-

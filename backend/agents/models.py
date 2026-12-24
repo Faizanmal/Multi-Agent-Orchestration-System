@@ -124,8 +124,9 @@ class Message(models.Model):
 
     def save(self, *args, **kwargs):
         if self._state.adding and self.file_attachment and self.session.workspace_id:
-            from billing.usage import QuotaExceeded, admit_storage_bytes
             from django.core.exceptions import ValidationError
+
+            from billing.usage import QuotaExceeded, admit_storage_bytes
 
             try:
                 with transaction.atomic():
@@ -299,6 +300,7 @@ class TaskExecution(models.Model):
 
 class AgentDispatchState(models.Model):
     """Singleton turn counter serializing durable workspace round-robin dispatch."""
+
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     turn = models.PositiveBigIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
@@ -306,7 +308,8 @@ class AgentDispatchState(models.Model):
 
 class WorkspaceDispatchState(models.Model):
     workspace = models.OneToOneField(
-        "authentication.Workspace", on_delete=models.CASCADE,
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
         related_name="agent_dispatch_state",
     )
     last_turn = models.PositiveBigIntegerField(default=0)
@@ -374,7 +377,7 @@ class AgentSkill(models.Model):
 # Django discovers models through this module when loading the app registry.
 # Keep the collaboration models registered so migration autodetection does not
 # interpret their existing tables as deleted and generate destructive drops.
-from .collaboration_models import (  # noqa: E402, F401
+from .collaboration_models import (  # noqa: F401
     ActivityLog,
     ChangeLog,
     CollaborationSession,

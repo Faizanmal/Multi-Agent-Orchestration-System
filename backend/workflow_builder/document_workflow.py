@@ -21,13 +21,19 @@ OCR_PAGE_TIMEOUT_SECONDS = 8
 
 
 def _fernet() -> MultiFernet:
-    configured = getattr(settings, "DOCUMENT_WORKFLOW_FERNET_KEYS", "") or os.getenv("DOCUMENT_WORKFLOW_FERNET_KEYS", "")
-    keys = [value.strip().encode("ascii") for value in configured.split(",") if value.strip()]
+    configured = getattr(settings, "DOCUMENT_WORKFLOW_FERNET_KEYS", "") or os.getenv(
+        "DOCUMENT_WORKFLOW_FERNET_KEYS", ""
+    )
+    keys = [
+        value.strip().encode("ascii")
+        for value in configured.split(",")
+        if value.strip()
+    ]
     if not keys:
         raise RuntimeError("Encrypted document storage is not configured.")
     try:
         return MultiFernet([Fernet(key) for key in keys])
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise RuntimeError("Encrypted document storage is not configured.") from exc
 
 
@@ -36,7 +42,9 @@ def ensure_encryption_configured() -> None:
 
 
 def encrypt_payload(payload: dict) -> bytes:
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
     return _fernet().encrypt(body)
 
 
@@ -49,7 +57,9 @@ def rotate_ciphertext(ciphertext: bytes) -> bytes:
     return _fernet().rotate(bytes(ciphertext))
 
 
-def _span_field(text: str, patterns: list[str]) -> tuple[str | None, tuple[int, int] | None]:
+def _span_field(
+    text: str, patterns: list[str]
+) -> tuple[str | None, tuple[int, int] | None]:
     for pattern in patterns:
         match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
         if match:
@@ -58,9 +68,16 @@ def _span_field(text: str, patterns: list[str]) -> tuple[str | None, tuple[int, 
     return None, None
 
 
-def _field(text: str, digest: str, value: str | None, span: tuple[int, int] | None) -> dict:
+def _field(
+    text: str, digest: str, value: str | None, span: tuple[int, int] | None
+) -> dict:
     if value is None or span is None:
-        return {"value": None, "state": "unknown", "confidence": "unknown", "provenance": None}
+        return {
+            "value": None,
+            "state": "unknown",
+            "confidence": "unknown",
+            "provenance": None,
+        }
     start, end = span
     return {
         "value": value,
@@ -76,20 +93,48 @@ def _field(text: str, digest: str, value: str | None, span: tuple[int, int] | No
 
 
 def extract_invoice(text: str, digest: str) -> tuple[dict, list[str]]:
-    vendor, vendor_span = _span_field(text, [r"(?:vendor|supplier|seller|from)\s*:\s*([^\n\r]+)"])
-    number, number_span = _span_field(text, [r"(?:invoice\s*(?:number|no\.?|#)|inv\s*#)\s*[:#]?\s*([A-Z0-9][A-Z0-9/-]{1,40})"])
-    date, date_span = _span_field(text, [r"(?:invoice\s*)?date\s*:\s*([0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{1,4}|[A-Za-z]{3,9}\s+[0-9]{1,2},?\s+[0-9]{4})"])
-    total, total_span = _span_field(text, [r"(?:grand\s+)?(?:invoice\s+)?(?:total|amount\s+due)\s*:?\s*((?:USD\s*)?[$€£]?\s*[0-9][0-9,]*(?:\.[0-9]{2})?)"])
+    vendor, vendor_span = _span_field(
+        text, [r"(?:vendor|supplier|seller|from)\s*:\s*([^\n\r]+)"]
+    )
+    number, number_span = _span_field(
+        text,
+        [
+            r"(?:invoice\s*(?:number|no\.?|#)|inv\s*#)\s*[:#]?\s*([A-Z0-9][A-Z0-9/-]{1,40})"
+        ],
+    )
+    date, date_span = _span_field(
+        text,
+        [
+            r"(?:invoice\s*)?date\s*:\s*([0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{1,4}|[A-Za-z]{3,9}\s+[0-9]{1,2},?\s+[0-9]{4})"
+        ],
+    )
+    total, total_span = _span_field(
+        text,
+        [
+            r"(?:grand\s+)?(?:invoice\s+)?(?:total|amount\s+due)\s*:?\s*((?:USD\s*)?[$€£]?\s*[0-9][0-9,]*(?:\.[0-9]{2})?)"
+        ],
+    )
     line_items = []
-    for match in re.finditer(r"(?m)^\s*(?:[-*]\s*)?([^\n|]{2,80}?)\s*(?:\||\s{2,})\s*(?:USD\s*)?([$€£]?\s*[0-9][0-9,]*\.\d{2})\s*$", text):
+    for match in re.finditer(
+        r"(?m)^\s*(?:[-*]\s*)?([^\n|]{2,80}?)\s*(?:\||\s{2,})\s*(?:USD\s*)?([$€£]?\s*[0-9][0-9,]*\.\d{2})\s*$",
+        text,
+    ):
         description = match.group(1).strip()
-        if description and not re.search(r"total|amount due", description, re.I):
-            line_items.append({
-                "description": description,
-                "amount": match.group(2).strip(),
-                "confidence": "source_text_match",
-                "provenance": {"artifact_sha256": digest, "text_range": {"start": match.start(), "end": match.end()}, "snippet": match.group(0).strip()},
-            })
+        if description and not re.search(
+            r"total|amount due", description, re.IGNORECASE
+        ):
+            line_items.append(
+                {
+                    "description": description,
+                    "amount": match.group(2).strip(),
+                    "confidence": "source_text_match",
+                    "provenance": {
+                        "artifact_sha256": digest,
+                        "text_range": {"start": match.start(), "end": match.end()},
+                        "snippet": match.group(0).strip(),
+                    },
+                }
+            )
         if len(line_items) >= 200:
             break
     fields = {
@@ -97,9 +142,18 @@ def extract_invoice(text: str, digest: str) -> tuple[dict, list[str]]:
         "invoice_number": _field(text, digest, number, number_span),
         "invoice_date": _field(text, digest, date, date_span),
         "total": _field(text, digest, total, total_span),
-        "line_items": {"value": line_items, "state": "proposed" if line_items else "unknown", "confidence": "source_text_match" if line_items else "unknown", "provenance": [item["provenance"] for item in line_items]},
+        "line_items": {
+            "value": line_items,
+            "state": "proposed" if line_items else "unknown",
+            "confidence": "source_text_match" if line_items else "unknown",
+            "provenance": [item["provenance"] for item in line_items],
+        },
     }
-    issues = [f"missing_{name}" for name in ("vendor", "invoice_number", "invoice_date", "total") if fields[name]["state"] == "unknown"]
+    issues = [
+        f"missing_{name}"
+        for name in ("vendor", "invoice_number", "invoice_date", "total")
+        if fields[name]["state"] == "unknown"
+    ]
     if not line_items:
         issues.append("line_items_not_found")
     values = {name: field["value"] for name, field in fields.items()}
@@ -113,7 +167,17 @@ def extract_invoice(text: str, digest: str) -> tuple[dict, list[str]]:
             "invoice_number": {"type": ["string", "null"]},
             "invoice_date": {"type": ["string", "null"]},
             "total": {"type": ["string", "null"]},
-            "line_items": {"type": "array", "items": {"type": "object", "required": ["description", "amount"], "properties": {"description": {"type": "string"}, "amount": {"type": "string"}}}},
+            "line_items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["description", "amount"],
+                    "properties": {
+                        "description": {"type": "string"},
+                        "amount": {"type": "string"},
+                    },
+                },
+            },
         },
         "additionalProperties": False,
     }
@@ -128,12 +192,16 @@ def _extract_text(raw: bytes, extension: str) -> tuple[str, int, list[str]]:
     if extension == "txt":
         return raw.decode("utf-8"), 1, issues
     if extension in {"png", "jpg", "jpeg"}:
-        from PIL import Image
         import pytesseract
+        from PIL import Image
 
         image = Image.open(io.BytesIO(raw)).convert("RGB")
         try:
-            return pytesseract.image_to_string(image, timeout=OCR_PAGE_TIMEOUT_SECONDS), 1, issues
+            return (
+                pytesseract.image_to_string(image, timeout=OCR_PAGE_TIMEOUT_SECONDS),
+                1,
+                issues,
+            )
         except Exception:  # noqa: BLE001
             return "", 1, ["ocr_unavailable"]
     if extension == "docx":
@@ -142,11 +210,22 @@ def _extract_text(raw: bytes, extension: str) -> tuple[str, int, list[str]]:
         doc = Document(io.BytesIO(raw))
         paragraph_count = len(doc.paragraphs)
         table_row_count = sum(len(table.rows) for table in doc.tables)
-        page_break_count = sum(len(paragraph._p.xpath(".//w:br[@w:type='page'] | .//w:lastRenderedPageBreak")) for paragraph in doc.paragraphs)
+        page_break_count = sum(
+            len(
+                paragraph._p.xpath(
+                    ".//w:br[@w:type='page'] | .//w:lastRenderedPageBreak"
+                )
+            )
+            for paragraph in doc.paragraphs
+        )
         if paragraph_count + table_row_count > 20_000 or page_break_count > 200:
             raise ValueError("Document exceeds the page or structure limit.")
         parts = [p.text for p in doc.paragraphs if p.text]
-        parts.extend(" | ".join(cell.text for cell in row.cells) for table in doc.tables for row in table.rows)
+        parts.extend(
+            " | ".join(cell.text for cell in row.cells)
+            for table in doc.tables
+            for row in table.rows
+        )
         text = "\n".join(parts)
         if len(text) > MAX_TEXT_CHARS:
             issues.append("text_truncated")
@@ -160,7 +239,9 @@ def _extract_text(raw: bytes, extension: str) -> tuple[str, int, list[str]]:
             import pypdfium2 as pdfium
             import pytesseract
         except ImportError as exc:
-            raise ValueError("PDF parsing and OCR dependencies are unavailable.") from exc
+            raise ValueError(
+                "PDF parsing and OCR dependencies are unavailable."
+            ) from exc
         rendered = pdfium.PdfDocument(raw)
         if len(rendered) > 200:
             rendered.close()
@@ -169,11 +250,19 @@ def _extract_text(raw: bytes, extension: str) -> tuple[str, int, list[str]]:
             started = time.monotonic()
             texts = []
             for index in range(len(rendered)):
-                if index >= MAX_OCR_PAGES or time.monotonic() - started >= MAX_OCR_SECONDS:
+                if (
+                    index >= MAX_OCR_PAGES
+                    or time.monotonic() - started >= MAX_OCR_SECONDS
+                ):
                     issues.append("ocr_page_limit")
                     texts.append("")
                     continue
-                texts.append(pytesseract.image_to_string(rendered[index].render(scale=1.5).to_pil(), timeout=OCR_PAGE_TIMEOUT_SECONDS))
+                texts.append(
+                    pytesseract.image_to_string(
+                        rendered[index].render(scale=1.5).to_pil(),
+                        timeout=OCR_PAGE_TIMEOUT_SECONDS,
+                    )
+                )
         except Exception:  # noqa: BLE001
             issues.append("ocr_unavailable")
             texts = [""]
@@ -194,7 +283,10 @@ def _extract_text(raw: bytes, extension: str) -> tuple[str, int, list[str]]:
     for index, page in enumerate(reader.pages):
         page_text = page.extract_text() or ""
         if not page_text.strip():
-            if ocr_pages >= MAX_OCR_PAGES or time.monotonic() - ocr_started >= MAX_OCR_SECONDS:
+            if (
+                ocr_pages >= MAX_OCR_PAGES
+                or time.monotonic() - ocr_started >= MAX_OCR_SECONDS
+            ):
                 issues.append("ocr_page_limit")
                 texts.append("")
                 continue
@@ -205,7 +297,9 @@ def _extract_text(raw: bytes, extension: str) -> tuple[str, int, list[str]]:
                 if render_doc is None:
                     render_doc = pdfium.PdfDocument(raw)
                 image = render_doc[index].render(scale=1.5).to_pil()
-                page_text = pytesseract.image_to_string(image, timeout=OCR_PAGE_TIMEOUT_SECONDS)
+                page_text = pytesseract.image_to_string(
+                    image, timeout=OCR_PAGE_TIMEOUT_SECONDS
+                )
                 ocr_pages += 1
             except Exception:  # noqa: BLE001
                 issues.append("ocr_unavailable")
@@ -216,7 +310,9 @@ def _extract_text(raw: bytes, extension: str) -> tuple[str, int, list[str]]:
     return text, page_count, issues
 
 
-def process_document(raw: bytes, filename: str, content_type: str = "") -> tuple[dict, str, int, str]:
+def process_document(
+    raw: bytes, filename: str, content_type: str = ""
+) -> tuple[dict, str, int, str]:
     """Validate, locally OCR/parse, and return encrypted payload fields."""
     from security.documents import validate_and_scan
     from security.injection import classify_untrusted_input
@@ -224,7 +320,14 @@ def process_document(raw: bytes, filename: str, content_type: str = "") -> tuple
     started = time.monotonic()
     digest = hashlib.sha256(raw).hexdigest()
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    payload = {"source_base64": base64.b64encode(raw).decode("ascii"), "source_filename": filename, "text": "", "fields": {}, "issues": [], "safety": {"suspicious": False, "reasons": []}}
+    payload = {
+        "source_base64": base64.b64encode(raw).decode("ascii"),
+        "source_filename": filename,
+        "text": "",
+        "fields": {},
+        "issues": [],
+        "safety": {"suspicious": False, "reasons": []},
+    }
     status = "needs_review"
     try:
         raw = validate_and_scan(raw, extension)
@@ -233,14 +336,22 @@ def process_document(raw: bytes, filename: str, content_type: str = "") -> tuple
         text = text[:MAX_TEXT_CHARS]
         fields, quality_issues = extract_invoice(text, digest)
         reasons = list(classify_untrusted_input(text))
-        payload.update({
-            "text": text,
-            "fields": fields,
-            "issues": issues + quality_issues + (["text_truncated"] if truncated else []),
-            "pages": pages,
-            "safety": {"suspicious": bool(reasons), "reasons": reasons, "document_content_is_untrusted": True},
-            "schema": "invoice.v1",
-        })
+        payload.update(
+            {
+                "text": text,
+                "fields": fields,
+                "issues": issues
+                + quality_issues
+                + (["text_truncated"] if truncated else []),
+                "pages": pages,
+                "safety": {
+                    "suspicious": bool(reasons),
+                    "reasons": reasons,
+                    "document_content_is_untrusted": True,
+                },
+                "schema": "invoice.v1",
+            }
+        )
         if not text.strip():
             status = "partial_extraction"
             payload["issues"].append("no_text_extracted")
@@ -251,7 +362,16 @@ def process_document(raw: bytes, filename: str, content_type: str = "") -> tuple
         # Do not echo parser errors, file contents, or exception details to clients.
         payload["issues"] = ["file_validation_or_parse_failed", type(exc).__name__]
     elapsed = int((time.monotonic() - started) * 1000)
-    payload["measurement"] = {"time_to_first_value_ms": elapsed, "processing_cost": {"classification": "measured_provider_charge", "value": 0, "unit": "USD", "basis": "local parsing; no AI provider call"}, "infrastructure_cost": {"classification": "unknown", "value": None}}
+    payload["measurement"] = {
+        "time_to_first_value_ms": elapsed,
+        "processing_cost": {
+            "classification": "measured_provider_charge",
+            "value": 0,
+            "unit": "USD",
+            "basis": "local parsing; no AI provider call",
+        },
+        "infrastructure_cost": {"classification": "unknown", "value": None},
+    }
     return payload, status, elapsed, digest
 
 
@@ -262,12 +382,51 @@ def document_workflow_template() -> dict:
         "version": 1,
         "title": "Review and export an invoice",
         "description": "Upload or use the sample invoice, validate and extract locally, review every proposed field, then create a read-only mock export receipt.",
-        "schema": {"type": "object", "required": ["vendor", "invoice_number", "invoice_date", "total", "line_items"], "properties": {"vendor": {"type": ["string", "null"]}, "invoice_number": {"type": ["string", "null"]}, "invoice_date": {"type": ["string", "null"]}, "total": {"type": ["string", "null"]}, "line_items": {"type": "array", "items": {"type": "object", "required": ["description", "amount"], "properties": {"description": {"type": "string"}, "amount": {"type": "string"}}}}}},
+        "schema": {
+            "type": "object",
+            "required": [
+                "vendor",
+                "invoice_number",
+                "invoice_date",
+                "total",
+                "line_items",
+            ],
+            "properties": {
+                "vendor": {"type": ["string", "null"]},
+                "invoice_number": {"type": ["string", "null"]},
+                "invoice_date": {"type": ["string", "null"]},
+                "total": {"type": ["string", "null"]},
+                "line_items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["description", "amount"],
+                        "properties": {
+                            "description": {"type": "string"},
+                            "amount": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
         "steps": [
             {"id": "intake", "type": "document_intake", "retry": "idempotent_upload"},
-            {"id": "validation", "type": "file_validation", "limits": {"bytes": 20971520, "pages": 200}},
-            {"id": "ocr_parse", "type": "ocr_parse", "provider": "local_tesseract_pypdfium2"},
-            {"id": "extract", "type": "structured_extract", "schema": "invoice.v1", "external_ai": False},
+            {
+                "id": "validation",
+                "type": "file_validation",
+                "limits": {"bytes": 20971520, "pages": 200},
+            },
+            {
+                "id": "ocr_parse",
+                "type": "ocr_parse",
+                "provider": "local_tesseract_pypdfium2",
+            },
+            {
+                "id": "extract",
+                "type": "structured_extract",
+                "schema": "invoice.v1",
+                "external_ai": False,
+            },
             {"id": "quality", "type": "schema_quality_validation"},
             {"id": "review", "type": "human_review", "required": True},
             {"id": "export", "type": "mock_read_only_export", "connector_write": False},

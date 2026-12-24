@@ -102,7 +102,10 @@ class IntegrationProvider(ABC):
         try:
             from agents.services.provider_circuit import call
 
-            result = call(f"{cls.provider_key}:{integration.pk}", lambda: cls.execute_tool(integration, tool_name, params))
+            result = call(
+                f"{cls.provider_key}:{integration.pk}",
+                lambda: cls.execute_tool(integration, tool_name, params),
+            )
             result = _redact(result, secrets_to_mask)
             elapsed = (time.time() - start) * 1000
             status = "success" if result.get("status") == "success" else "error"
@@ -111,13 +114,17 @@ class IntegrationProvider(ABC):
                 status,
                 elapsed,
                 response_data=_provider_diagnostics(result),
-                error_message=("Provider call returned an error." if status == "error" else ""),
+                error_message=(
+                    "Provider call returned an error." if status == "error" else ""
+                ),
                 request_data={"tool": tool_name, "parameter_count": len(params)},
             )
             # Bounded dimensions only; never include workspace/user/account IDs.
             logging.getLogger("api_integrations.provider").info(
                 "provider_call provider=%s status=%s duration_ms=%.2f",
-                cls.provider_key, status, elapsed,
+                cls.provider_key,
+                status,
+                elapsed,
             )
             return result
         except Exception as e:  # noqa: BLE001
@@ -132,12 +139,18 @@ class IntegrationProvider(ABC):
             )
             logging.getLogger("api_integrations.provider").warning(
                 "provider_call provider=%s status=error error_type=%s duration_ms=%.2f",
-                cls.provider_key, type(e).__name__, elapsed,
+                cls.provider_key,
+                type(e).__name__,
+                elapsed,
             )
             return {
                 "status": "error",
                 "message": safe_error,
-                **({"retry_after": int(e.retry_after)} if getattr(e, "retry_after", None) is not None else {}),
+                **(
+                    {"retry_after": int(e.retry_after)}
+                    if getattr(e, "retry_after", None) is not None
+                    else {}
+                ),
             }
 
     @classmethod
@@ -157,9 +170,11 @@ def _redact(value, secrets_to_mask):
     """Remove credential values recursively from persisted and returned provider data."""
     if isinstance(value, dict):
         return {
-            key: "[REDACTED]"
-            if _is_sensitive_name(str(key))
-            else _redact(item, secrets_to_mask)
+            key: (
+                "[REDACTED]"
+                if _is_sensitive_name(str(key))
+                else _redact(item, secrets_to_mask)
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):

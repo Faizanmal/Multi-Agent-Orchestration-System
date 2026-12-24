@@ -47,7 +47,11 @@ class WorkflowExecutionFilterTests(TestCase):
         )
         self.assertEqual(res.status_code, 200)
         payload = res.data
-        results = payload["results"] if isinstance(payload, dict) and "results" in payload else payload
+        results = (
+            payload["results"]
+            if isinstance(payload, dict) and "results" in payload
+            else payload
+        )
         ids = {str(row["id"]) for row in results}
         self.assertIn(str(self.running.id), ids)
         self.assertNotIn(str(self.queued.id), ids)
@@ -71,7 +75,11 @@ class WorkflowExecutionFilterTests(TestCase):
         res = self.client.get("/workflow-builder/api/executions/")
         self.assertEqual(res.status_code, 200)
         payload = res.data
-        results = payload["results"] if isinstance(payload, dict) and "results" in payload else payload
+        results = (
+            payload["results"]
+            if isinstance(payload, dict) and "results" in payload
+            else payload
+        )
         for row in results:
             self.assertNotEqual(str(row.get("workflow")), str(self.other_wf.id))
 
@@ -84,17 +92,25 @@ class WorkflowExecutionFilterTests(TestCase):
         self.assertIn("authorized workspace", response.data["error"])
 
     def test_foreign_run_inspector_and_trace_are_hidden(self):
-        foreign = WorkflowExecution.objects.create(workflow=self.other_wf, status="failed")
+        foreign = WorkflowExecution.objects.create(
+            workflow=self.other_wf, status="failed"
+        )
         self.client.force_authenticate(self.user)
-        detail = self.client.get(f"/workflow-builder/api/executions/{foreign.id}/inspector/")
+        detail = self.client.get(
+            f"/workflow-builder/api/executions/{foreign.id}/inspector/"
+        )
         trace = self.client.get(f"/workflow-builder/api/executions/{foreign.id}/trace/")
         self.assertEqual(detail.status_code, 404)
         self.assertEqual(trace.status_code, 404)
 
     def test_trace_redacts_secret_fields_and_email_addresses(self):
         run = WorkflowExecution.objects.create(
-            workflow=self.wf, status="failed",
-            input_data={"api_token": "top-secret", "message": "contact alice@example.com"},
+            workflow=self.wf,
+            status="failed",
+            input_data={
+                "api_token": "top-secret",
+                "message": "contact alice@example.com",
+            },
         )
         self.client.force_authenticate(self.user)
         response = self.client.get(f"/workflow-builder/api/executions/{run.id}/trace/")

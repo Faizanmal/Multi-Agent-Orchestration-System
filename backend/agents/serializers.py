@@ -98,14 +98,17 @@ class TaskSerializer(serializers.ModelSerializer):
         if (
             instance is not None
             and instance.effect_reconciliation_required
-            and attrs.get("status", instance.status) in {
+            and attrs.get("status", instance.status)
+            in {
                 TaskStatus.PENDING,
                 TaskStatus.IN_PROGRESS,
             }
         ):
-            raise serializers.ValidationError({
-                "status": "This task requires operator effect reconciliation before it can be retried."
-            })
+            raise serializers.ValidationError(
+                {
+                    "status": "This task requires operator effect reconciliation before it can be retried."
+                }
+            )
         return attrs
 
     class Meta:

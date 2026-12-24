@@ -7,7 +7,6 @@ import ast
 import json
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 ENTITLEMENTS_SOURCE = ROOT / "backend" / "billing" / "usage.py"
 PRICE_HYPOTHESES_USD = {"free": 0.0, "pro": 49.0, "premium": 199.0}

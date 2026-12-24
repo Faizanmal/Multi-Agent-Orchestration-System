@@ -343,9 +343,11 @@ class TaskViewSet(viewsets.ModelViewSet):
         }:
             from rest_framework.exceptions import ValidationError
 
-            raise ValidationError({
-                "status": "This task requires operator effect reconciliation before it can be retried."
-            })
+            raise ValidationError(
+                {
+                    "status": "This task requires operator effect reconciliation before it can be retried."
+                }
+            )
         now = timezone.now()
         lifecycle = {}
 
@@ -401,6 +403,7 @@ class TaskViewSet(viewsets.ModelViewSet):
             workspace_id = getattr(task.session, "workspace_id", None)
             if workspace_id:
                 from django.conf import settings
+
                 from authentication.models import Workspace
 
                 pending_limit = settings.MAX_PENDING_AGENT_TASKS_PER_WORKSPACE
@@ -413,7 +416,9 @@ class TaskViewSet(viewsets.ModelViewSet):
                 ).count()
                 if pending_count > pending_limit:
                     return Response(
-                        {"error": "Workspace task queue is at capacity. Retry after active work completes."},
+                        {
+                            "error": "Workspace task queue is at capacity. Retry after active work completes."
+                        },
                         status=status.HTTP_429_TOO_MANY_REQUESTS,
                         headers={"Retry-After": "10"},
                     )
@@ -1234,22 +1239,50 @@ class WorkflowViewSet(viewsets.ViewSet):
         from billing.usage import QuotaExceeded, admit_usage, release_run
 
         workspace_id = request.headers.get("X-Workspace-ID")
-        memberships = WorkspaceMembership.objects.filter(user=request.user, role__in=("admin", "member"))
+        memberships = WorkspaceMembership.objects.filter(
+            user=request.user, role__in=("admin", "member")
+        )
         if not workspace_id:
             candidates = list(memberships.values_list("workspace_id", flat=True)[:2])
             workspace_id = candidates[0] if len(candidates) == 1 else None
-        if not workspace_id or not memberships.filter(workspace_id=workspace_id).exists():
-            return Response({"error": "Select an authorized workspace before starting a run."}, status=status.HTTP_400_BAD_REQUEST)
+        if (
+            not workspace_id
+            or not memberships.filter(workspace_id=workspace_id).exists()
+        ):
+            return Response(
+                {"error": "Select an authorized workspace before starting a run."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         idempotency_key = request.headers.get("Idempotency-Key", "")
         if not idempotency_key or len(idempotency_key) > 200:
-            return Response({"error": "A unique Idempotency-Key header is required."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"error": "A unique Idempotency-Key header is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         run_id = uuid.uuid4()
         try:
-            admission = admit_usage(workspace_id, "runs", event_key=f"agent-run:{idempotency_key}", run_id=run_id, source="agent_workflow")
+            admission = admit_usage(
+                workspace_id,
+                "runs",
+                event_key=f"agent-run:{idempotency_key}",
+                run_id=run_id,
+                source="agent_workflow",
+            )
         except QuotaExceeded as exc:
-            return Response({"error": "Usage limit reached", "metric": exc.metric, "used": exc.used, "limit": exc.limit}, status=status.HTTP_402_PAYMENT_REQUIRED)
+            return Response(
+                {
+                    "error": "Usage limit reached",
+                    "metric": exc.metric,
+                    "used": exc.used,
+                    "limit": exc.limit,
+                },
+                status=status.HTTP_402_PAYMENT_REQUIRED,
+            )
         if admission.duplicate:
-            return Response({"error": "This run request was already admitted."}, status=status.HTTP_409_CONFLICT)
+            return Response(
+                {"error": "This run request was already admitted."},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         try:
             if session_id:

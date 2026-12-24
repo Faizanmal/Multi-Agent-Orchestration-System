@@ -26,16 +26,16 @@ from .advanced_views import (
     me_view,
     revoke_session_view,
     token_refresh_view,
-    websocket_ticket_view,
     unlink_github_view,
     unlink_google_view,
     update_profile_view,
     verify_email_view,
+    websocket_ticket_view,
 )
-from .audit_views import audit_log_view
 from .advanced_views import (
     logout_view as advanced_logout_view,
 )
+from .audit_views import audit_log_view
 
 # Legacy views (unchanged)
 from .views import (

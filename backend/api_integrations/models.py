@@ -71,7 +71,7 @@ class IntegrationConnection(models.Model):
                 fields=["workspace", "provider", "status"],
                 name="api_intconn_ws_prov_status",
             )
-        ]  # noqa: RUF012
+        ]
 
     def __str__(self):
         return f"{self.provider} connection ({self.workspace_id})"

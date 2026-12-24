@@ -82,6 +82,7 @@ function ChatPageContent() {
   const [thinkingStatusValue, setThinkingStatusValue] = useState<string | null>(null);
   const [thinkingStatusSessionId, setThinkingStatusSessionId] = useState<string | null>(null);
   const [apiAgents, setApiAgents] = useState<any[]>([]);
+  const [isLoadingAgents, setIsLoadingAgents] = useState(true);
   const [apiConversations, setApiConversations] = useState<any[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<any>(null);
   const [selectedConversation, setSelectedConversation] = useState<any>(null);
@@ -147,6 +148,8 @@ function ChatPageContent() {
         }
       } catch (err) {
         console.error('Failed to load chat data:', err);
+      } finally {
+        setIsLoadingAgents(false);
       }
     };
     loadData();
@@ -521,27 +524,35 @@ function ChatPageContent() {
                 </Avatar>
                 <div>
                   <CardTitle className="text-lg flex items-center gap-2">
-                    {selectedAgent?.name || 'Loading...'}
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "text-xs",
-                        ['active', 'online'].includes(selectedAgent?.status) && "text-green-600 border-green-600/30",
-                        ['processing', 'busy'].includes(selectedAgent?.status) && "text-yellow-600 border-yellow-600/30",
-                        selectedAgent?.status === 'error' && "text-destructive border-destructive/30",
-                        ['idle', 'offline', undefined].includes(selectedAgent?.status) && "text-muted-foreground"
-                      )}
-                    >
-                      {selectedAgent?.status === 'processing' || selectedAgent?.status === 'busy'
-                        ? 'Working'
-                        : selectedAgent?.status === 'error'
-                          ? 'Needs attention'
-                          : selectedAgent?.status === 'active' || selectedAgent?.status === 'online'
-                            ? 'Ready'
-                            : 'Idle'}
-                    </Badge>
+                    {selectedAgent?.name || (isLoadingAgents ? 'Loading...' : 'No agent selected')}
+                    {selectedAgent && (
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          "text-xs",
+                          ['active', 'online'].includes(selectedAgent?.status) && "text-green-600 border-green-600/30",
+                          ['processing', 'busy'].includes(selectedAgent?.status) && "text-yellow-600 border-yellow-600/30",
+                          selectedAgent?.status === 'error' && "text-destructive border-destructive/30",
+                          ['idle', 'offline', undefined].includes(selectedAgent?.status) && "text-muted-foreground"
+                        )}
+                      >
+                        {selectedAgent?.status === 'processing' || selectedAgent?.status === 'busy'
+                          ? 'Working'
+                          : selectedAgent?.status === 'error'
+                            ? 'Needs attention'
+                            : selectedAgent?.status === 'active' || selectedAgent?.status === 'online'
+                              ? 'Ready'
+                              : 'Idle'}
+                      </Badge>
+                    )}
                   </CardTitle>
-                  <CardDescription>{selectedAgent?.type || 'Unknown'} agent</CardDescription>
+                  <CardDescription>
+                    {selectedAgent
+                      ? `${selectedAgent.type || 'Assistant'} agent`
+                      : isLoadingAgents
+                        ? 'Loading agents...'
+                        : 'Create an agent to start chatting'}
+                  </CardDescription>
                 </div>
               </div>
               <div className="flex items-center gap-2">

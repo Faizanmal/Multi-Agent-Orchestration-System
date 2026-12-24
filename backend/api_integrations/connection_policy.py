@@ -14,33 +14,66 @@ class ConnectionDenied(PermissionError):
 
 
 def authorize_connection_tool(
-    *, connection_id, run_workspace_id, tool_name, action, mode="live", estimated_cost=None,
-    resource=None, fields=None, risk_level="low", run_id=None, actor=None
+    *,
+    connection_id,
+    run_workspace_id,
+    tool_name,
+    action,
+    mode="live",
+    estimated_cost=None,
+    resource=None,
+    fields=None,
+    risk_level="low",
+    run_id=None,
+    actor=None,
 ):
     try:
-        return _authorize_connection_tool(connection_id=connection_id,
-                                         run_workspace_id=run_workspace_id,
-                                         tool_name=tool_name, action=action,
-                                         mode=mode, estimated_cost=estimated_cost,
-                                         resource=resource, fields=fields, risk_level=risk_level,
-                                         run_id=run_id, actor=actor)
+        return _authorize_connection_tool(
+            connection_id=connection_id,
+            run_workspace_id=run_workspace_id,
+            tool_name=tool_name,
+            action=action,
+            mode=mode,
+            estimated_cost=estimated_cost,
+            resource=resource,
+            fields=fields,
+            risk_level=risk_level,
+            run_id=run_id,
+            actor=actor,
+        )
     except ConnectionDenied as exc:
+        from datetime import timedelta
+
         from authentication.audit_stream import append_event
         from authentication.models import AuditLog
-        from datetime import timedelta
-        append_event(event_type="security.tool_denied", action="tool_policy_denied",
-                     workspace_id=run_workspace_id, outcome="denied", severity="warning",
-                     target_type="integration_connection", target_id=connection_id,
-                     provider=tool_name.split(".", 1)[0],
-                     metadata={"tool": tool_name, "action": action, "reason": str(exc)})
-        recent = AuditLog.objects.filter(workspace_id=run_workspace_id,
-                                         event_type="security.tool_denied",
-                                         timestamp__gte=timezone.now() - timedelta(minutes=10)).count()
+
+        append_event(
+            event_type="security.tool_denied",
+            action="tool_policy_denied",
+            workspace_id=run_workspace_id,
+            outcome="denied",
+            severity="warning",
+            target_type="integration_connection",
+            target_id=connection_id,
+            provider=tool_name.split(".", 1)[0],
+            metadata={"tool": tool_name, "action": action, "reason": str(exc)},
+        )
+        recent = AuditLog.objects.filter(
+            workspace_id=run_workspace_id,
+            event_type="security.tool_denied",
+            timestamp__gte=timezone.now() - timedelta(minutes=10),
+        ).count()
         if recent >= 5:
-            append_event(event_type="security.repeated_tool_denials", action="repeated_tool_denials",
-                         workspace_id=run_workspace_id, outcome="denied", severity="high",
-                         target_type="integration_connection", target_id=connection_id,
-                         metadata={"count_last_10m": recent})
+            append_event(
+                event_type="security.repeated_tool_denials",
+                action="repeated_tool_denials",
+                workspace_id=run_workspace_id,
+                outcome="denied",
+                severity="high",
+                target_type="integration_connection",
+                target_id=connection_id,
+                metadata={"count_last_10m": recent},
+            )
         raise
 
 
@@ -85,9 +118,19 @@ def _authorize_connection_tool(
                 )
             if f"{connection.provider}.{action}" not in connection.scopes:
                 raise ConnectionDenied("Connection lacks the required action scope.")
-            from orchestration_contracts.policy import action_context, evaluate_workspace_action
-            policy_action = action_context(tool=tool_name, params={"target": resource, **{str(f): None for f in (fields or [])}},
-                provider=connection.provider, region=connection.region, risk_level=risk_level, action=action)
+            from orchestration_contracts.policy import (
+                action_context,
+                evaluate_workspace_action,
+            )
+
+            policy_action = action_context(
+                tool=tool_name,
+                params={"target": resource, **{str(f): None for f in (fields or [])}},
+                provider=connection.provider,
+                region=connection.region,
+                risk_level=risk_level,
+                action=action,
+            )
             if fields is not None:
                 policy_action["fields"] = sorted(set(map(str, fields)))
             if estimated_cost is not None:
@@ -99,10 +142,18 @@ def _authorize_connection_tool(
         raise ConnectionDenied("Connection is unavailable for this workspace.") from exc
     if decision is not None:
         from orchestration_contracts.policy import record_policy_evaluation
-        record_policy_evaluation(workspace_id=run_workspace_id, action=policy_action,
-                                 decision=decision, run_id=run_id, actor=actor)
+
+        record_policy_evaluation(
+            workspace_id=run_workspace_id,
+            action=policy_action,
+            decision=decision,
+            run_id=run_id,
+            actor=actor,
+        )
         if not decision.allowed:
-            raise ConnectionDenied(f"Workspace policy denied action: {decision.reason}.")
+            raise ConnectionDenied(
+                f"Workspace policy denied action: {decision.reason}."
+            )
     return connection
 
 

@@ -49,7 +49,9 @@ class RequestLoggingMiddleware(MiddlewareMixin):
         """Log exceptions"""
         logger.error(
             "http_exception method=%s route=%s exception_type=%s correlation_id=%s",
-            request.method, _route_template(request), type(exception).__name__,
+            request.method,
+            _route_template(request),
+            type(exception).__name__,
             getattr(request, "request_id", "unknown"),
         )
 
@@ -125,11 +127,13 @@ class CORSDebugMiddleware(MiddlewareMixin):
     def process_response(self, request, response):
         """Log CORS response headers"""
         if settings.DEBUG:
-            cors_headers = {
-                k for k in response if k.startswith("Access-Control-")
-            }
+            cors_headers = {k for k in response if k.startswith("Access-Control-")}
             if cors_headers:
-                logger.debug("cors_response route=%s headers=%s", _route_template(request), sorted(cors_headers))
+                logger.debug(
+                    "cors_response route=%s headers=%s",
+                    _route_template(request),
+                    sorted(cors_headers),
+                )
         return response
 
 

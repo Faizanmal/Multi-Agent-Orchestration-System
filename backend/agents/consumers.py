@@ -62,14 +62,20 @@ class SessionConsumer(AsyncWebsocketConsumer):
             await self.close(code=4401)
             return
 
-        query = parse_qs(self.scope.get("query_string", b"").decode("utf-8", errors="ignore"))
+        query = parse_qs(
+            self.scope.get("query_string", b"").decode("utf-8", errors="ignore")
+        )
         selected_workspace_id = (query.get("workspace_id") or [None])[0]
-        self.workspace_id = await self.get_billing_workspace(self.user.pk, selected_workspace_id)
+        self.workspace_id = await self.get_billing_workspace(
+            self.user.pk, selected_workspace_id
+        )
         if not self.workspace_id:
             await self.close(code=4403)
             return
 
-        session = await self.get_owned_session(self.session_id, self.user.pk, self.workspace_id)
+        session = await self.get_owned_session(
+            self.session_id, self.user.pk, self.workspace_id
+        )
         if not session:
             await self.close(code=4404)
             return
@@ -157,13 +163,20 @@ class SessionConsumer(AsyncWebsocketConsumer):
             return
 
         idempotency_key = data.get("idempotency_key")
-        if not isinstance(idempotency_key, str) or not idempotency_key or len(idempotency_key) > 200:
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key
+            or len(idempotency_key) > 200
+        ):
             await self.send_error("A unique message idempotency key is required.")
             return
         try:
-            admission = await self.admit_workspace_message(self.workspace_id, self.user.pk, idempotency_key)
+            admission = await self.admit_workspace_message(
+                self.workspace_id, self.user.pk, idempotency_key
+            )
         except Exception as exc:  # noqa: BLE001
             from billing.usage import QuotaExceeded
+
             if isinstance(exc, QuotaExceeded):
                 await self.send_error("Workspace usage limit reached.")
                 return
@@ -171,7 +184,9 @@ class SessionConsumer(AsyncWebsocketConsumer):
             await self.send_error("Workspace usage is unavailable.")
             return
         if admission == "duplicate":
-            await self.send_error("This message request was already admitted; check the conversation before retrying.")
+            await self.send_error(
+                "This message request was already admitted; check the conversation before retrying."
+            )
             return
 
         # Create message and get sender info
@@ -204,8 +219,11 @@ class SessionConsumer(AsyncWebsocketConsumer):
         # Process with agents (async)
         try:
             from billing.context import billing_scope
+
             with billing_scope(self.workspace_id):
-                await self.process_with_agents(session, message_id, content, self.session_group_name)
+                await self.process_with_agents(
+                    session, message_id, content, self.session_group_name
+                )
         except Exception:
             logger.exception("WebSocket agent processing failed")
             await self.send_error("The message was saved, but agent processing failed.")
@@ -432,7 +450,10 @@ class SessionConsumer(AsyncWebsocketConsumer):
 
         try:
             session = Session.objects.prefetch_related("agents").get(
-                id=session_uuid, user_id=user_id, workspace_id=workspace_id, is_active=True
+                id=session_uuid,
+                user_id=user_id,
+                workspace_id=workspace_id,
+                is_active=True,
             )
         except Session.DoesNotExist:
             return None
@@ -451,9 +472,15 @@ class SessionConsumer(AsyncWebsocketConsumer):
     def get_billing_workspace(self, user_id, selected_workspace_id):
         from authentication.models import WorkspaceMembership
 
-        memberships = WorkspaceMembership.objects.filter(user_id=user_id, role__in=("admin", "member"))
+        memberships = WorkspaceMembership.objects.filter(
+            user_id=user_id, role__in=("admin", "member")
+        )
         if selected_workspace_id:
-            row = memberships.filter(workspace_id=selected_workspace_id).values_list("workspace_id", flat=True).first()
+            row = (
+                memberships.filter(workspace_id=selected_workspace_id)
+                .values_list("workspace_id", flat=True)
+                .first()
+            )
             return str(row) if row else None
         rows = list(memberships.values_list("workspace_id", flat=True)[:2])
         return str(rows[0]) if len(rows) == 1 else None
@@ -462,7 +489,12 @@ class SessionConsumer(AsyncWebsocketConsumer):
     def admit_workspace_message(self, workspace_id, user_id, idempotency_key):
         from billing.usage import admit_usage
 
-        admission = admit_usage(workspace_id, "messages", event_key=f"websocket-message:{user_id}:{idempotency_key}", source="session_websocket")
+        admission = admit_usage(
+            workspace_id,
+            "messages",
+            event_key=f"websocket-message:{user_id}:{idempotency_key}",
+            source="session_websocket",
+        )
         return "duplicate" if admission.duplicate else "admitted"
 
     @database_sync_to_async
@@ -470,7 +502,10 @@ class SessionConsumer(AsyncWebsocketConsumer):
         """Get session from database with eager loaded data"""
         try:
             session = Session.objects.prefetch_related("agents").get(
-                id=self.session_db_id, user_id=self.user.pk, workspace_id=self.workspace_id, is_active=True
+                id=self.session_db_id,
+                user_id=self.user.pk,
+                workspace_id=self.workspace_id,
+                is_active=True,
             )
             return {
                 "id": str(session.id),
@@ -813,7 +848,9 @@ class RunConsumer(AsyncWebsocketConsumer):
         if not self.user or not self.user.is_authenticated:
             await self.close(code=4401)
             return
-        query = parse_qs(self.scope.get("query_string", b"").decode("utf-8", errors="ignore"))
+        query = parse_qs(
+            self.scope.get("query_string", b"").decode("utf-8", errors="ignore")
+        )
         workspace_id = (query.get("workspace_id") or [None])[0]
         run = await self.get_owned_run(self.run_id, self.user.pk, workspace_id)
         if not run:
@@ -823,43 +860,61 @@ class RunConsumer(AsyncWebsocketConsumer):
         self.group_name = f"run_{self.workspace_id}_{self.run_id}"
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         await self.accept()
-        await self.send(text_data=json.dumps({
-            "type": "run_snapshot_required",
-            "run_id": self.run_id,
-            "status": run["status"],
-            "last_sequence": run["last_sequence"],
-        }))
+        await self.send(
+            text_data=json.dumps(
+                {
+                    "type": "run_snapshot_required",
+                    "run_id": self.run_id,
+                    "status": run["status"],
+                    "last_sequence": run["last_sequence"],
+                }
+            )
+        )
 
     async def disconnect(self, close_code):
         if self.group_name:
             await self.channel_layer.group_discard(self.group_name, self.channel_name)
 
     async def run_event(self, event):
-        await self.send(text_data=json.dumps({
-            "type": "run_event_available",
-            "event_id": event["event_id"],
-            "sequence": event["sequence"],
-        }))
+        await self.send(
+            text_data=json.dumps(
+                {
+                    "type": "run_event_available",
+                    "event_id": event["event_id"],
+                    "sequence": event["sequence"],
+                }
+            )
+        )
 
     @database_sync_to_async
     def get_owned_run(self, run_id, user_id, selected_workspace_id):
-        from workflow_builder.models import WorkflowExecution
         from authentication.models import WorkspaceMembership
+        from workflow_builder.models import WorkflowExecution
 
         memberships = WorkspaceMembership.objects.filter(user_id=user_id)
         if selected_workspace_id:
             memberships = memberships.filter(workspace_id=selected_workspace_id)
         try:
             run = WorkflowExecution.objects.filter(
-                pk=run_id, workflow__user_id=user_id,
+                pk=run_id,
+                workflow__user_id=user_id,
                 workspace_id__in=memberships.values_list("workspace_id", flat=True),
             ).first()
         except (TypeError, ValueError):
             return None
         if not run:
             return None
-        sequence = run.run_events.order_by("-sequence").values_list("sequence", flat=True).first() or 0
-        return {"workspace_id": str(run.workspace_id), "status": run.status, "last_sequence": sequence}
+        sequence = (
+            run.run_events.order_by("-sequence")
+            .values_list("sequence", flat=True)
+            .first()
+            or 0
+        )
+        return {
+            "workspace_id": str(run.workspace_id),
+            "status": run.status,
+            "last_sequence": sequence,
+        }
 
 
 class AgentConsumer(AsyncWebsocketConsumer):

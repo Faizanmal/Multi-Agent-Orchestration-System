@@ -27,9 +27,9 @@ def client_for(user) -> APIClient:
 
 def assert_foreign_object_hidden(response, *, allowed_statuses=(404, 403)):
     """IDOR responses must not leak foreign payloads via 200."""
-    assert response.status_code in allowed_statuses, (
-        f"expected {allowed_statuses}, got {response.status_code}: {getattr(response, 'data', None)}"
-    )
+    assert (
+        response.status_code in allowed_statuses
+    ), f"expected {allowed_statuses}, got {response.status_code}: {getattr(response, 'data', None)}"
 
 
 # Placeholder registry — append path builders in later phases.

@@ -92,11 +92,18 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
                     reserve_ai_tokens(
                         workspace_id,
                         reservation_key,
-                        max_tokens + len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + 1024,
+                        max_tokens
+                        + len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
+                        + 1024,
                         run_id=run_id,
                     )
             except QuotaExceeded as exc:
-                return {"error": "AI usage limit reached", "quota_exceeded": True, "content": None, "metric": exc.metric}
+                return {
+                    "error": "AI usage limit reached",
+                    "quota_exceeded": True,
+                    "content": None,
+                    "metric": exc.metric,
+                }
 
             # Optimize parameters based on message length for better performance
             if len(str(messages)) < 500:
@@ -104,13 +111,13 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
                 temperature = min(temperature, 0.5)  # Less creativity for simple tasks
                 max_tokens = min(max_tokens, 512)  # Limit tokens for faster response
 
-            request_options = dict(
-                messages=messages,
-                model=model or self.default_model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=stream,
-            )
+            request_options = {
+                "messages": messages,
+                "model": model or self.default_model,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": stream,
+            }
             if stream:
                 request_options["stream_options"] = {"include_usage": True}
             response = self._provider_request(**request_options)
@@ -120,9 +127,16 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
                 if reservation_key:
                     if result.get("usage"):
                         from billing.usage import settle_ai_tokens
-                        settle_ai_tokens(reservation_key, result["usage"]["total_tokens"], provider="groq", tool=model or self.default_model)
+
+                        settle_ai_tokens(
+                            reservation_key,
+                            result["usage"]["total_tokens"],
+                            provider="groq",
+                            tool=model or self.default_model,
+                        )
                     else:
                         from billing.usage import release_ai_reservation
+
                         release_ai_reservation(reservation_key)
                 return result
 
@@ -145,8 +159,13 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
 
                 total_tokens = int(response.usage.total_tokens or 0)
                 if reservation_key:
-                    settle_ai_tokens(reservation_key, total_tokens, provider="groq", tool=model or self.default_model)
-            except Exception:  # noqa: BLE001 - metering must not leak provider errors
+                    settle_ai_tokens(
+                        reservation_key,
+                        total_tokens,
+                        provider="groq",
+                        tool=model or self.default_model,
+                    )
+            except Exception:
                 logger.exception("Could not persist measured Groq token usage")
             return result
 
@@ -155,12 +174,18 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
             if "reservation_key" in locals() and reservation_key:
                 try:
                     from billing.usage import release_ai_reservation
+
                     release_ai_reservation(reservation_key)
                 except Exception:  # noqa: BLE001
                     logger.error("Could not release failed AI usage reservation")
             return {
-                "error": "AI provider request failed.", "content": None,
-                **({"retry_after": int(e.retry_after)} if getattr(e, "retry_after", None) is not None else {}),
+                "error": "AI provider request failed.",
+                "content": None,
+                **(
+                    {"retry_after": int(e.retry_after)}
+                    if getattr(e, "retry_after", None) is not None
+                    else {}
+                ),
             }
 
     def stream_completion(
@@ -190,7 +215,14 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
                 workspace_id, run_id = current_billing_scope()
                 if workspace_id:
                     reservation_key = str(uuid.uuid4())
-                    reserve_ai_tokens(workspace_id, reservation_key, self.default_max_tokens + len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + 1024, run_id=run_id)
+                    reserve_ai_tokens(
+                        workspace_id,
+                        reservation_key,
+                        self.default_max_tokens
+                        + len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
+                        + 1024,
+                        run_id=run_id,
+                    )
             except QuotaExceeded:
                 yield {"error": "AI usage limit reached", "content": "", "done": True}
                 return
@@ -227,9 +259,16 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
             if reservation_key:
                 if usage_total is not None:
                     from billing.usage import settle_ai_tokens
-                    settle_ai_tokens(reservation_key, usage_total, provider="groq", tool=model or self.default_model)
+
+                    settle_ai_tokens(
+                        reservation_key,
+                        usage_total,
+                        provider="groq",
+                        tool=model or self.default_model,
+                    )
                 else:
                     from billing.usage import release_ai_reservation
+
                     release_ai_reservation(reservation_key)
             yield {"content": "", "full_content": full_content, "done": True}
 
@@ -238,12 +277,19 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
             if "reservation_key" in locals() and reservation_key:
                 try:
                     from billing.usage import release_ai_reservation
+
                     release_ai_reservation(reservation_key)
                 except Exception:  # noqa: BLE001
                     logger.error("Could not release failed streaming AI reservation")
             yield {
-                "error": "AI provider request failed.", "content": "", "done": True,
-                **({"retry_after": int(e.retry_after)} if getattr(e, "retry_after", None) is not None else {}),
+                "error": "AI provider request failed.",
+                "content": "",
+                "done": True,
+                **(
+                    {"retry_after": int(e.retry_after)}
+                    if getattr(e, "retry_after", None) is not None
+                    else {}
+                ),
             }
 
     def _provider_request(self, **request_options):
@@ -258,7 +304,8 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
         except Exception as exc:
             logger.warning(
                 "provider_call provider=groq status=error error_type=%s duration_ms=%.2f",
-                type(exc).__name__, (time.perf_counter() - started) * 1000,
+                type(exc).__name__,
+                (time.perf_counter() - started) * 1000,
             )
             raise
         logger.info(
@@ -277,7 +324,11 @@ Please format ALL your responses this way. Never use plain text paragraphs.""",
             if chunk.choices and chunk.choices[0].delta.content is not None:
                 content += chunk.choices[0].delta.content
 
-        return {"content": content, "stream": True, "usage": {"total_tokens": usage_total} if usage_total is not None else None}
+        return {
+            "content": content,
+            "stream": True,
+            "usage": {"total_tokens": usage_total} if usage_total is not None else None,
+        }
 
     def _send_stream_update(self, session_id: str, chunk: str, full_content: str):
         """Send streaming update via WebSocket"""

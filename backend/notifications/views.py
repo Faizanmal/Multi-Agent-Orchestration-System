@@ -1,9 +1,8 @@
 from django.shortcuts import get_object_or_404
-from rest_framework import generics
+from rest_framework import generics, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from rest_framework import status
 
 from .models import (
     NotificationCampaign,
@@ -24,14 +23,31 @@ from .serializers import (
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def approval_notifications_view(request):
-    rows = request.user.notifications.filter(data__approval_id__isnull=False).order_by("-created_at")[:100]
-    return Response([{"id": str(n.id), "title": n.title, "message": n.message, "status": n.status, "action_url": n.action_url, "data": n.data, "created_at": n.created_at} for n in rows])
+    rows = request.user.notifications.filter(data__approval_id__isnull=False).order_by(
+        "-created_at"
+    )[:100]
+    return Response(
+        [
+            {
+                "id": str(n.id),
+                "title": n.title,
+                "message": n.message,
+                "status": n.status,
+                "action_url": n.action_url,
+                "data": n.data,
+                "created_at": n.created_at,
+            }
+            for n in rows
+        ]
+    )
 
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def mark_approval_notification_read_view(request, pk):
-    notification = get_object_or_404(request.user.notifications, pk=pk, data__approval_id__isnull=False)
+    notification = get_object_or_404(
+        request.user.notifications, pk=pk, data__approval_id__isnull=False
+    )
     notification.mark_as_read()
     return Response({"status": notification.status}, status=status.HTTP_200_OK)
 

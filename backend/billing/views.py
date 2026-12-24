@@ -16,7 +16,11 @@ def _resolve_workspace(request, *, billing_admin=False):
     memberships = WorkspaceMembership.objects.filter(user=request.user)
     selected = request.headers.get("X-Workspace-ID")
     if selected:
-        membership = memberships.filter(workspace_id=selected).select_related("workspace").first()
+        membership = (
+            memberships.filter(workspace_id=selected)
+            .select_related("workspace")
+            .first()
+        )
     else:
         rows = list(memberships.select_related("workspace")[:2])
         membership = rows[0] if len(rows) == 1 else None
@@ -37,6 +41,7 @@ def _stripe_configured() -> bool:
 def create_checkout_session_view(request):
     """Create a Stripe Checkout session for upgrading a plan."""
     from orchestration_contracts.product_control import feature_enabled
+
     if not _stripe_configured():
         return Response(
             {
@@ -62,16 +67,23 @@ def create_checkout_session_view(request):
     try:
         workspace = _resolve_workspace(request, billing_admin=True)
         if not workspace:
-            return Response({"error": "Select a workspace where you are a billing admin."}, status=status.HTTP_403_FORBIDDEN)
+            return Response(
+                {"error": "Select a workspace where you are a billing admin."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         if not feature_enabled("pricing", workspace.pk):
-            return Response({"error": "Paid plans are temporarily unavailable for this workspace."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response(
+                {"error": "Paid plans are temporarily unavailable for this workspace."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         url = create_checkout_session(workspace, price_id, success_url, cancel_url)
         return Response({"url": url})
     except ValueError as exc:
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except Exception:  # noqa: BLE001
         return Response(
-            {"error": "Could not create billing checkout session."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            {"error": "Could not create billing checkout session."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
 
@@ -91,21 +103,29 @@ def customer_portal_view(request):
     try:
         workspace = _resolve_workspace(request, billing_admin=True)
         if not workspace:
-            return Response({"error": "Select a workspace where you are a billing admin."}, status=status.HTTP_403_FORBIDDEN)
+            return Response(
+                {"error": "Select a workspace where you are a billing admin."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         url = get_customer_portal(workspace, return_url)
         return Response({"url": url})
     except Exception:  # noqa: BLE001
-        return Response({"error": "Billing portal is unavailable."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {"error": "Billing portal is unavailable."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def billing_status_view(request):
     """Return current plan/usage summary for the billing UI."""
-    user = request.user
     workspace = _resolve_workspace(request)
     if not workspace:
-        return Response({"error": "Select a workspace; billing usage is workspace scoped."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {"error": "Select a workspace; billing usage is workspace scoped."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     tier = plan_for_workspace(workspace)
     subscription_status = None
     current_period_end = None
@@ -124,10 +144,24 @@ def billing_status_view(request):
                 else None
             )
             cancel_at_period_end = subscription.cancel_at_period_end
-        invoices = list(workspace.invoices.order_by("-created_at").values("stripe_invoice_id", "amount_due", "amount_paid", "currency", "status", "created_at")[:10])
-        invoices = [{**row, "created_at": row["created_at"].isoformat()} for row in invoices]
+        invoices = list(
+            workspace.invoices.order_by("-created_at").values(
+                "stripe_invoice_id",
+                "amount_due",
+                "amount_paid",
+                "currency",
+                "status",
+                "created_at",
+            )[:10]
+        )
+        invoices = [
+            {**row, "created_at": row["created_at"].isoformat()} for row in invoices
+        ]
     except Exception:  # noqa: BLE001
-        return Response({"error": "Verified billing usage is temporarily unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response(
+            {"error": "Verified billing usage is temporarily unavailable."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
     return Response(
         {

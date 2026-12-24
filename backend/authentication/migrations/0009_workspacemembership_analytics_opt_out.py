@@ -6,13 +6,13 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('authentication', '0008_retire_raw_legacy_api_keys'),
+        ("authentication", "0008_retire_raw_legacy_api_keys"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='workspacemembership',
-            name='analytics_opt_out',
+            model_name="workspacemembership",
+            name="analytics_opt_out",
             field=models.BooleanField(default=False),
         ),
     ]

@@ -13,9 +13,11 @@ def sanitize_payload(value):
     )
     if isinstance(value, dict):
         return {
-            key: "[REDACTED]"
-            if any(part in str(key).lower() for part in sensitive)
-            else sanitize_payload(item)
+            key: (
+                "[REDACTED]"
+                if any(part in str(key).lower() for part in sensitive)
+                else sanitize_payload(item)
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):

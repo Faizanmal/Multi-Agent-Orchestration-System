@@ -339,7 +339,9 @@ class RefreshToken(models.Model):
 
 class ImmutableAuditQuerySet(models.QuerySet):
     def bulk_create(self, objs, **kwargs):
-        raise ValidationError("Audit records must be appended through the audit writer.")
+        raise ValidationError(
+            "Audit records must be appended through the audit writer."
+        )
 
     def update(self, **kwargs):
         raise ValidationError("Audit records are append-only.")
@@ -379,7 +381,13 @@ class AuditLog(models.Model):
     request_id = models.CharField(max_length=64, blank=True)
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
     # Integrity metadata for the product-wide security/action stream.
-    workspace = models.ForeignKey("Workspace", null=True, blank=True, on_delete=models.SET_NULL, related_name="audit_events")
+    workspace = models.ForeignKey(
+        "Workspace",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="audit_events",
+    )
     event_type = models.CharField(max_length=100, blank=True, db_index=True)
     severity = models.CharField(max_length=12, default="info", db_index=True)
     outcome = models.CharField(max_length=24, default="success")
@@ -406,8 +414,12 @@ class AuditLog(models.Model):
 
     def save(self, *args, **kwargs):
         if self._state.adding and not getattr(self, "_audit_append_authorized", False):
-            raise ValidationError("Audit records must be appended through the audit writer.")
-        if not self._state.adding and not getattr(self, "_audit_integrity_repair", False):
+            raise ValidationError(
+                "Audit records must be appended through the audit writer."
+            )
+        if not self._state.adding and not getattr(
+            self, "_audit_integrity_repair", False
+        ):
             raise ValidationError("Audit records are append-only.")
         super().save(*args, **kwargs)
 
@@ -420,11 +432,14 @@ class ImmutableAuditHeadQuerySet(models.QuerySet):
         raise ValidationError("Audit chain head is writer-managed.")
 
     def delete(self):
-        raise ValidationError("Audit chain head cannot be deleted through the application.")
+        raise ValidationError(
+            "Audit chain head cannot be deleted through the application."
+        )
 
 
 class AuditChainHead(models.Model):
     """Serialized global chain head; the DB transaction lock prevents forks."""
+
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     sequence = models.PositiveBigIntegerField(default=0)
     latest_hash = models.CharField(max_length=64, blank=True)
@@ -433,16 +448,24 @@ class AuditChainHead(models.Model):
 
     @transaction.atomic
     def save(self, *args, **kwargs):
-        if self.pk and type(self).objects.filter(pk=self.pk).exists() and not getattr(self, "_audit_writer", False):
+        if (
+            self.pk
+            and type(self).objects.filter(pk=self.pk).exists()
+            and not getattr(self, "_audit_writer", False)
+        ):
             raise ValidationError("Audit chain head is writer-managed.")
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
-        raise ValidationError("Audit chain head cannot be deleted through the application.")
+        raise ValidationError(
+            "Audit chain head cannot be deleted through the application."
+        )
 
 
 class AuditRetentionPolicy(models.Model):
-    workspace = models.OneToOneField("Workspace", on_delete=models.CASCADE, related_name="audit_retention_policy")
+    workspace = models.OneToOneField(
+        "Workspace", on_delete=models.CASCADE, related_name="audit_retention_policy"
+    )
     retention_days = models.PositiveSmallIntegerField(default=365)
     legal_hold = models.BooleanField(default=False)
     updated_by = models.ForeignKey(CustomUser, null=True, on_delete=models.SET_NULL)
@@ -492,18 +515,34 @@ class Workspace(models.Model):
 
 class WorkspaceMembershipQuerySet(models.QuerySet):
     def bulk_create(self, objs, **kwargs):
-        raise ValidationError("Bulk membership creation bypasses seat admission; create memberships individually.")
+        raise ValidationError(
+            "Bulk membership creation bypasses seat admission; create memberships individually."
+        )
 
     def update(self, **kwargs):
-        if "workspace" in kwargs or "workspace_id" in kwargs or "user" in kwargs or "user_id" in kwargs:
-            raise ValidationError("Membership identity changes must use the seat-admitted save path.")
+        if (
+            "workspace" in kwargs
+            or "workspace_id" in kwargs
+            or "user" in kwargs
+            or "user_id" in kwargs
+        ):
+            raise ValidationError(
+                "Membership identity changes must use the seat-admitted save path."
+            )
         if "role" in kwargs:
-            raise ValidationError("Role changes must use the audited membership save path.")
+            raise ValidationError(
+                "Role changes must use the audited membership save path."
+            )
         return super().update(**kwargs)
 
     def bulk_update(self, objs, fields, **kwargs):
-        if any(field in {"workspace", "workspace_id", "user", "user_id", "role"} for field in fields):
-            raise ValidationError("Membership identity and role changes must use the audited save path.")
+        if any(
+            field in {"workspace", "workspace_id", "user", "user_id", "role"}
+            for field in fields
+        ):
+            raise ValidationError(
+                "Membership identity and role changes must use the audited save path."
+            )
         return super().bulk_update(objs, fields, **kwargs)
 
 
@@ -538,15 +577,26 @@ class WorkspaceMembership(models.Model):
                     return super().save(*args, **kwargs)
             except QuotaExceeded as exc:
                 raise ValidationError(str(exc)) from exc
-        previous = type(self).objects.filter(pk=self.pk).values_list("role", flat=True).first()
+        previous = (
+            type(self).objects.filter(pk=self.pk).values_list("role", flat=True).first()
+        )
         result = super().save(*args, **kwargs)
         if previous is not None and previous != self.role:
             from authentication.audit_stream import append_event
-            append_event(event_type="workspace.role_changed", action="workspace_role_changed",
-                         user=getattr(self, "_audit_actor", None), workspace_id=self.workspace_id,
-                         target_type="membership", target_id=self.pk,
-                         metadata={"subject_user_id": str(self.user_id), "before_role": previous,
-                                   "after_role": self.role})
+
+            append_event(
+                event_type="workspace.role_changed",
+                action="workspace_role_changed",
+                user=getattr(self, "_audit_actor", None),
+                workspace_id=self.workspace_id,
+                target_type="membership",
+                target_id=self.pk,
+                metadata={
+                    "subject_user_id": str(self.user_id),
+                    "before_role": previous,
+                    "after_role": self.role,
+                },
+            )
         return result
 
     def __str__(self):

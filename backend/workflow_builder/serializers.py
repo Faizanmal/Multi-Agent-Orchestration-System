@@ -58,6 +58,7 @@ class WorkflowExecutionSerializer(serializers.ModelSerializer):
     @staticmethod
     def _sanitize(value):
         from orchestration_contracts.provenance import scrub
+
         return scrub(value)
 
     def get_input_data(self, obj):
@@ -79,7 +80,16 @@ class WorkflowExecutionSerializer(serializers.ModelSerializer):
     class Meta:
         model = WorkflowExecution
         fields = "__all__"
-        read_only_fields = ("id", "created_at", "workflow_version", "risk_level", "error_category", "stop_reason", "approved_actions", "executed_actions")
+        read_only_fields = (
+            "id",
+            "created_at",
+            "workflow_version",
+            "risk_level",
+            "error_category",
+            "stop_reason",
+            "approved_actions",
+            "executed_actions",
+        )
 
 
 class WorkflowVersionSerializer(serializers.ModelSerializer):

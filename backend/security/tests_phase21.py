@@ -1,4 +1,5 @@
 """Phase 21 schema/URL fuzzing; all network resolution is replaced with fixtures."""
+
 import socket
 import unittest
 from unittest.mock import patch
@@ -51,4 +52,3 @@ class SecuritySchemaFuzzTests(unittest.TestCase):
                 self.assertTrue(result.get("error") or result.get("result") is not None)
                 if parameters.get("expression") == "計算🙂":
                     self.assertIn("error", result.get("result", {}))
-

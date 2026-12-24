@@ -1,15 +1,14 @@
-import logging
 import hashlib
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from django.db import transaction
-from django.db.models import F
-from django.utils import timezone
-
 import stripe
 from django.conf import settings
+from django.db import transaction
+from django.db.models import F
 from django.http import HttpResponse
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -38,7 +37,9 @@ def _workspace_for(obj):
         return None
     metadata_workspace_id = _value(metadata, "workspace_id")
     if metadata_workspace_id and str(metadata_workspace_id) != str(workspace.pk):
-        logger.warning("Stripe event metadata did not match the stored customer workspace")
+        logger.warning(
+            "Stripe event metadata did not match the stored customer workspace"
+        )
         return None
     return workspace
 
@@ -71,7 +72,9 @@ def _sync_subscription(subscription, workspace=None, event_created=0):
     tier = paid_tier if entitled and paid_tier else "free"
 
     with transaction.atomic():
-        current = Subscription.objects.select_for_update().filter(workspace=workspace).first()
+        current = (
+            Subscription.objects.select_for_update().filter(workspace=workspace).first()
+        )
         if current and event_created and event_created < current.last_event_created:
             return False
         values = {
@@ -84,16 +87,23 @@ def _sync_subscription(subscription, workspace=None, event_created=0):
                 _value(subscription, "cancel_at_period_end", False)
             ),
             "trial_end": _as_datetime(_value(subscription, "trial_end")),
-            "last_event_created": max(event_created or 0, current.last_event_created if current else 0),
+            "last_event_created": max(
+                event_created or 0, current.last_event_created if current else 0
+            ),
         }
         if status == "past_due":
             from datetime import timedelta
+
             grace_days = max(0, int(getattr(settings, "BILLING_GRACE_PERIOD_DAYS", 7)))
             if current and current.status == "past_due" and current.grace_until:
                 values["grace_until"] = current.grace_until
             else:
                 values["grace_until"] = timezone.now() + timedelta(days=grace_days)
-            if values["grace_until"] > timezone.now() and current and current.status in {"active", "trialing", "past_due"}:
+            if (
+                values["grace_until"] > timezone.now()
+                and current
+                and current.status in {"active", "trialing", "past_due"}
+            ):
                 tier = paid_tier or workspace.subscription_tier
         else:
             values["grace_until"] = None
@@ -120,7 +130,11 @@ def _sync_invoice(invoice, event_created=0):
     if not workspace or not invoice_id:
         return
     with transaction.atomic():
-        current = Invoice.objects.select_for_update().filter(stripe_invoice_id=invoice_id).first()
+        current = (
+            Invoice.objects.select_for_update()
+            .filter(stripe_invoice_id=invoice_id)
+            .first()
+        )
         if current and event_created and event_created < current.last_event_created:
             return False
         defaults = {
@@ -129,7 +143,9 @@ def _sync_invoice(invoice, event_created=0):
             "amount_paid": Decimal(_value(invoice, "amount_paid", 0)) / 100,
             "status": _value(invoice, "status", "open"),
             "currency": str(_value(invoice, "currency", "usd"))[:3].lower(),
-            "last_event_created": max(event_created or 0, current.last_event_created if current else 0),
+            "last_event_created": max(
+                event_created or 0, current.last_event_created if current else 0
+            ),
         }
         if current:
             for field, value in defaults.items():
@@ -151,28 +167,55 @@ def _handle_event(event):
         if workspace and subscription_id:
             subscription = stripe.Subscription.retrieve(subscription_id)
             _sync_subscription(subscription, workspace, created)
-    elif event_type in {"customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"}:
+    elif event_type in {
+        "customer.subscription.created",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+    }:
         subscription_id = _value(obj, "id")
-        canonical = stripe.Subscription.retrieve(subscription_id) if subscription_id else obj
+        canonical = (
+            stripe.Subscription.retrieve(subscription_id) if subscription_id else obj
+        )
         _sync_subscription(canonical, event_created=created)
-    elif event_type in {"invoice.paid", "invoice.payment_failed", "invoice.finalized", "invoice.updated"}:
+    elif event_type in {
+        "invoice.paid",
+        "invoice.payment_failed",
+        "invoice.finalized",
+        "invoice.updated",
+    }:
         _sync_invoice(obj, created)
         subscription_id = _value(obj, "subscription")
-        if event_type in {"invoice.payment_failed", "invoice.paid"}:
-            if subscription_id:
-                subscription = stripe.Subscription.retrieve(subscription_id)
-                _sync_subscription(subscription, event_created=created)
+        if event_type in {"invoice.payment_failed", "invoice.paid"} and subscription_id:
+            subscription = stripe.Subscription.retrieve(subscription_id)
+            _sync_subscription(subscription, event_created=created)
     elif event_type == "charge.refunded":
         invoice_id = _value(obj, "invoice")
         if invoice_id:
-            invoice = Invoice.objects.filter(stripe_invoice_id=invoice_id, last_event_created__lt=created).first()
+            invoice = Invoice.objects.filter(
+                stripe_invoice_id=invoice_id, last_event_created__lt=created
+            ).first()
             if invoice:
-                Invoice.objects.filter(pk=invoice.pk).update(status="refunded", amount_paid=Decimal("0.00"), last_event_created=created)
+                Invoice.objects.filter(pk=invoice.pk).update(
+                    status="refunded",
+                    amount_paid=Decimal("0.00"),
+                    last_event_created=created,
+                )
                 from authentication.audit_stream import append_event
-                append_event(event_type="billing.refund_applied", action="billing_refund_applied",
-                             workspace_id=invoice.workspace_id, outcome="success", severity="warning",
-                             target_type="invoice", target_id=invoice.pk,
-                             metadata={"currency": invoice.currency, "amount_paid": "0.00", "source": "stripe_webhook"})
+
+                append_event(
+                    event_type="billing.refund_applied",
+                    action="billing_refund_applied",
+                    workspace_id=invoice.workspace_id,
+                    outcome="success",
+                    severity="warning",
+                    target_type="invoice",
+                    target_id=invoice.pk,
+                    metadata={
+                        "currency": invoice.currency,
+                        "amount_paid": "0.00",
+                        "source": "stripe_webhook",
+                    },
+                )
 
 
 @require_POST
@@ -207,7 +250,11 @@ def stripe_webhook(request):
         with transaction.atomic():
             receipt, created = StripeEventReceipt.objects.get_or_create(
                 event_id=event_id,
-                defaults={"event_type": event_type, "stripe_created": event_created, "payload_sha256": digest},
+                defaults={
+                    "event_type": event_type,
+                    "stripe_created": event_created,
+                    "payload_sha256": digest,
+                },
             )
             receipt = StripeEventReceipt.objects.select_for_update().get(pk=receipt.pk)
             if not created and receipt.status == "processed":
@@ -227,7 +274,11 @@ def stripe_webhook(request):
     except Exception:
         logger.exception("Failed to process Stripe event")
         if "receipt" in locals():
-            StripeEventReceipt.objects.filter(pk=receipt.pk).update(status="failed", error_code="processing_failed", attempts=F("attempts") + 1)
+            StripeEventReceipt.objects.filter(pk=receipt.pk).update(
+                status="failed",
+                error_code="processing_failed",
+                attempts=F("attempts") + 1,
+            )
         return HttpResponse(status=500)
 
     return HttpResponse(status=200)

@@ -218,7 +218,10 @@ class IntegrationToolRegistry:
             mode = run.execution_mode
             if mode != "live":
                 if mode == "replay":
-                    from orchestration_contracts.replay_gateway import replay_tool_result_for_run
+                    from orchestration_contracts.replay_gateway import (
+                        replay_tool_result_for_run,
+                    )
+
                     return replay_tool_result_for_run(run, tool_name, params, node_id)
                 return {
                     "status": "error",
@@ -328,7 +331,11 @@ class IntegrationToolRegistry:
                             source="integration_registry",
                         )
                     except QuotaExceeded as exc:
-                        return {"status": "quota_exceeded", "message": str(exc), "metric": exc.metric}
+                        return {
+                            "status": "quota_exceeded",
+                            "message": str(exc),
+                            "metric": exc.metric,
+                        }
 
                     with provide_authorized_credentials(
                         integration,
@@ -338,9 +345,23 @@ class IntegrationToolRegistry:
                         "read",
                         mode,
                         estimated_cost,
-                        resource=params.get("target", params.get("id", params.get("record_id"))),
-                        fields=[key for key in params if key not in {"target", "id", "record_id", "estimated_cost", "region"}],
-                        run_id=run_id, actor=user,
+                        resource=params.get(
+                            "target", params.get("id", params.get("record_id"))
+                        ),
+                        fields=[
+                            key
+                            for key in params
+                            if key
+                            not in {
+                                "target",
+                                "id",
+                                "record_id",
+                                "estimated_cost",
+                                "region",
+                            }
+                        ],
+                        run_id=run_id,
+                        actor=user,
                     ):
                         return provider.timed_execute(integration, tool_name, params)
                 except PermissionError:
@@ -420,9 +441,11 @@ class IntegrationToolRegistry:
                 result = provider.test_connection(integration)
             return {
                 "status": "success" if result.get("status") == "success" else "error",
-                "message": "Connection test succeeded."
-                if result.get("status") == "success"
-                else "Connection test failed.",
+                "message": (
+                    "Connection test succeeded."
+                    if result.get("status") == "success"
+                    else "Connection test failed."
+                ),
             }
         except PermissionError:
             return {"status": "error", "message": "Connection policy denied the test."}

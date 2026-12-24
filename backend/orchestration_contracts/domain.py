@@ -77,7 +77,9 @@ DOMAIN_MAPPINGS: Final[tuple[ModelMapping, ...]] = (
     ModelMapping("Approval", "orchestration_contracts.Approval", "satellite"),
     ModelMapping("Replay", "orchestration_contracts.Replay", "satellite"),
     ModelMapping("Comparison", "orchestration_contracts.Comparison", "satellite"),
-    ModelMapping("RegressionCase", "orchestration_contracts.RegressionCase", "satellite"),
+    ModelMapping(
+        "RegressionCase", "orchestration_contracts.RegressionCase", "satellite"
+    ),
     ModelMapping("UsageLedger", "billing.MonthlyUsage", "existing"),
 )
 

@@ -12,7 +12,8 @@ import uuid
 from urllib.parse import urlparse
 
 try:
-    from locust import HttpUser, StopUser, between, task
+    from locust import HttpUser, between, task
+    from locust.exception import StopUser
 except ImportError:  # pragma: no cover - Locust is an optional test dependency
     HttpUser = object  # type: ignore[misc, assignment]
     StopUser = RuntimeError  # type: ignore[misc, assignment]
@@ -21,9 +22,9 @@ except ImportError:  # pragma: no cover - Locust is an optional test dependency
         return None
 
     def task(fn=None, **_kwargs):  # type: ignore[no-redef]
-        if fn is None:
-            return lambda callback: callback
-        return fn
+        if callable(fn):
+            return fn
+        return lambda callback: callback
 
 
 TARGET_URL = os.getenv("LOADTEST_TARGET_URL", "http://127.0.0.1:8000").rstrip("/")
@@ -49,15 +50,25 @@ class ProductLoadUser(HttpUser):
         target_host = (parsed.hostname or "").lower()
         allowed_hosts = {
             host.strip().lower()
-            for host in os.getenv("LOADTEST_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
+            for host in os.getenv(
+                "LOADTEST_ALLOWED_HOSTS", "127.0.0.1,localhost"
+            ).split(",")
             if host.strip()
         }
         environment = os.getenv("LOADTEST_ENV", "local").lower()
         if environment not in {"local", "staging"}:
-            raise StopUser("LOADTEST_ENV must be local or staging; production tests are disabled")
+            raise StopUser(
+                "LOADTEST_ENV must be local or staging; production tests are disabled"
+            )
         if parsed.scheme not in {"http", "https"} or target_host not in allowed_hosts:
-            raise StopUser("Target host is not an exact match for LOADTEST_ALLOWED_HOSTS")
-        if environment == "local" and target_host not in {"127.0.0.1", "localhost", "::1"}:
+            raise StopUser(
+                "Target host is not an exact match for LOADTEST_ALLOWED_HOSTS"
+            )
+        if environment == "local" and target_host not in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        }:
             raise StopUser("Local load profile can target loopback hosts only")
         if any(label in {"prod", "production"} for label in target_host.split(".")):
             raise StopUser("Production hostnames are denied")
@@ -76,14 +87,28 @@ class ProductLoadUser(HttpUser):
             }
         )
 
-        for name in ("LOADTEST_CASE_PATH", "LOADTEST_TIMELINE_PATH", "LOADTEST_FAULT_PROXY_PATH"):
+        for name in (
+            "LOADTEST_CASE_PATH",
+            "LOADTEST_TIMELINE_PATH",
+            "LOADTEST_FAULT_PROXY_PATH",
+        ):
             path = os.getenv(name, "")
             if path and (not path.startswith("/") or path.startswith("//")):
-                raise StopUser(f"{name} must be a relative path on the allowlisted host")
+                raise StopUser(
+                    f"{name} must be a relative path on the allowlisted host"
+                )
         if SCENARIO == "large_run_timeline" and not os.getenv("LOADTEST_TIMELINE_PATH"):
-            raise StopUser("Set LOADTEST_TIMELINE_PATH to a seeded run inspector endpoint")
-        if SCENARIO in {"provider_throttling", "slow_database", "stripe_event_spike"} and not os.getenv("LOADTEST_FAULT_PROXY_PATH"):
-            raise StopUser("Fault profiles require a test-only fault proxy path on the allowlisted staging host")
+            raise StopUser(
+                "Set LOADTEST_TIMELINE_PATH to a seeded run inspector endpoint"
+            )
+        if SCENARIO in {
+            "provider_throttling",
+            "slow_database",
+            "stripe_event_spike",
+        } and not os.getenv("LOADTEST_FAULT_PROXY_PATH"):
+            raise StopUser(
+                "Fault profiles require a test-only fault proxy path on the allowlisted staging host"
+            )
 
     @task(4)
     def list_documents(self):
@@ -97,7 +122,9 @@ class ProductLoadUser(HttpUser):
             if response.status_code == 200:
                 response.success()
             else:
-                response.failure(f"document snapshot returned HTTP {response.status_code}")
+                response.failure(
+                    f"document snapshot returned HTTP {response.status_code}"
+                )
 
     @task(2)
     def submit_synthetic_document(self):
@@ -111,7 +138,9 @@ class ProductLoadUser(HttpUser):
             catch_response=True,
         ) as response:
             if response.status_code not in {200, 201}:
-                response.failure(f"synthetic intake returned HTTP {response.status_code}")
+                response.failure(
+                    f"synthetic intake returned HTTP {response.status_code}"
+                )
             else:
                 response.success()
 
@@ -121,18 +150,27 @@ class ProductLoadUser(HttpUser):
             return
         case_path = os.getenv("LOADTEST_CASE_PATH", "")
         target = case_path or "/workflow-builder/api/documents/"
-        with self.client.get(target, name=f"{target} [resume snapshot]", headers={"Cache-Control": "no-cache"}, catch_response=True) as response:
+        with self.client.get(
+            target,
+            name=f"{target} [resume snapshot]",
+            headers={"Cache-Control": "no-cache"},
+            catch_response=True,
+        ) as response:
             if response.status_code == 200:
                 response.success()
             else:
-                response.failure(f"resume snapshot returned HTTP {response.status_code}")
+                response.failure(
+                    f"resume snapshot returned HTTP {response.status_code}"
+                )
 
     @task(3)
     def read_large_timeline(self):
         if SCENARIO != "large_run_timeline":
             return
         path = os.environ["LOADTEST_TIMELINE_PATH"]
-        with self.client.get(path, name="[seeded] run timeline page", catch_response=True) as response:
+        with self.client.get(
+            path, name="[seeded] run timeline page", catch_response=True
+        ) as response:
             if response.status_code == 200:
                 response.success()
             else:
@@ -156,3 +194,6 @@ class ProductLoadUser(HttpUser):
                 response.success()
             else:
                 response.failure(f"fault proxy returned HTTP {response.status_code}")
+
+
+SmokePlaceholderUser = ProductLoadUser

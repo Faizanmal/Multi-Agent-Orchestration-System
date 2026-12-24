@@ -222,15 +222,26 @@ class WorkflowVersion(models.Model):
     def save(self, *args, **kwargs):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
             old = type(self).objects.get(pk=self.pk)
-            frozen = ("workflow_id", "version_number", "schema_version", "nodes_snapshot", "edges_snapshot",
-                      "variables_snapshot", "settings_snapshot", "created_by_id", "created_at")
+            frozen = (
+                "workflow_id",
+                "version_number",
+                "schema_version",
+                "nodes_snapshot",
+                "edges_snapshot",
+                "variables_snapshot",
+                "settings_snapshot",
+                "created_by_id",
+                "created_at",
+            )
             if any(getattr(old, field) != getattr(self, field) for field in frozen):
                 from django.core.exceptions import ValidationError
+
                 raise ValidationError("Published workflow versions are immutable.")
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         from django.core.exceptions import ValidationError
+
         raise ValidationError("Workflow versions are immutable release evidence.")
 
 
@@ -238,8 +249,14 @@ class DocumentWorkflowCase(models.Model):
     """Encrypted, workspace-scoped invoice intake and review record."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="document_workflow_cases")
-    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name="document_workflow_cases")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="document_workflow_cases",
+    )
+    created_by = models.ForeignKey(
+        User, on_delete=models.PROTECT, related_name="document_workflow_cases"
+    )
     idempotency_key = models.CharField(max_length=255)
     source_sha256 = models.CharField(max_length=64)
     source_filename = models.CharField(max_length=255)
@@ -257,14 +274,21 @@ class DocumentWorkflowCase(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=("workspace", "idempotency_key"), name="uniq_document_idempotency"),
-            models.UniqueConstraint(fields=("workspace", "source_sha256"), name="uniq_document_source_hash"),
+            models.UniqueConstraint(
+                fields=("workspace", "idempotency_key"),
+                name="uniq_document_idempotency",
+            ),
+            models.UniqueConstraint(
+                fields=("workspace", "source_sha256"), name="uniq_document_source_hash"
+            ),
         ]
         ordering = ("-created_at",)
 
 
 class DocumentWorkflowEvent(models.Model):
-    case = models.ForeignKey(DocumentWorkflowCase, on_delete=models.CASCADE, related_name="events")
+    case = models.ForeignKey(
+        DocumentWorkflowCase, on_delete=models.CASCADE, related_name="events"
+    )
     sequence = models.PositiveIntegerField()
     event_type = models.CharField(max_length=40)
     actor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
@@ -272,7 +296,11 @@ class DocumentWorkflowEvent(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("case", "sequence"), name="uniq_document_event_sequence")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("case", "sequence"), name="uniq_document_event_sequence"
+            )
+        ]
         ordering = ("sequence",)
 
     def save(self, *args, **kwargs):
@@ -285,7 +313,9 @@ class DocumentWorkflowEvent(models.Model):
 
 
 class DocumentExportReceipt(models.Model):
-    case = models.ForeignKey(DocumentWorkflowCase, on_delete=models.CASCADE, related_name="export_receipts")
+    case = models.ForeignKey(
+        DocumentWorkflowCase, on_delete=models.CASCADE, related_name="export_receipts"
+    )
     idempotency_key = models.CharField(max_length=255)
     mode = models.CharField(max_length=24, default="mock_read_only")
     status = models.CharField(max_length=24, default="mock_receipt_created")
@@ -295,5 +325,10 @@ class DocumentExportReceipt(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("case", "idempotency_key"), name="uniq_document_export_idempotency")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("case", "idempotency_key"),
+                name="uniq_document_export_idempotency",
+            )
+        ]
         ordering = ("-created_at",)

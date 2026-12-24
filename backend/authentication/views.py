@@ -15,7 +15,6 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from .decorators import rate_limit_password_reset
 from .models import APIKey, CustomUser, PasswordReset, UserSession
 from .serializers import (
-    APIKeySerializer,
     ChangePasswordSerializer,
     CustomUserSerializer,
     PasswordResetConfirmSerializer,

@@ -1,8 +1,9 @@
 """Small cross-process cache-backed circuit breaker for model providers."""
+
 from __future__ import annotations
 
-import time
 import logging
+import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
@@ -22,17 +23,27 @@ class ProviderCircuitOpen(RuntimeError):
 
 def _keys(provider):
     # Fixed provider identifiers only; never use tenant or request values here.
-    name = "".join(ch for ch in str(provider).lower() if ch.isalnum() or ch in "-_:")[:48]
+    name = "".join(ch for ch in str(provider).lower() if ch.isalnum() or ch in "-_:")[
+        :48
+    ]
     root = f"provider-circuit:{name}"
     return f"{root}:failures", f"{root}:open_until", f"{root}:probe"
 
 
 def _config():
     return {
-        "threshold": max(1, int(getattr(settings, "PROVIDER_CIRCUIT_FAILURE_THRESHOLD", 5))),
-        "window": max(5, int(getattr(settings, "PROVIDER_CIRCUIT_FAILURE_WINDOW_SECONDS", 60))),
-        "cooldown": max(5, int(getattr(settings, "PROVIDER_CIRCUIT_COOLDOWN_SECONDS", 30))),
-        "probe_lease": max(5, int(getattr(settings, "PROVIDER_CIRCUIT_PROBE_LEASE_SECONDS", 20))),
+        "threshold": max(
+            1, int(getattr(settings, "PROVIDER_CIRCUIT_FAILURE_THRESHOLD", 5))
+        ),
+        "window": max(
+            5, int(getattr(settings, "PROVIDER_CIRCUIT_FAILURE_WINDOW_SECONDS", 60))
+        ),
+        "cooldown": max(
+            5, int(getattr(settings, "PROVIDER_CIRCUIT_COOLDOWN_SECONDS", 30))
+        ),
+        "probe_lease": max(
+            5, int(getattr(settings, "PROVIDER_CIRCUIT_PROBE_LEASE_SECONDS", 20))
+        ),
     }
 
 
@@ -43,10 +54,14 @@ def _check(provider):
     if open_until is None:
         return None
     if float(open_until) > now:
-        raise ProviderCircuitOpen("Provider circuit is cooling down.", float(open_until) - now)
+        raise ProviderCircuitOpen(
+            "Provider circuit is cooling down.", float(open_until) - now
+        )
     conf = _config()
     if not cache.add(probe_key, True, timeout=conf["probe_lease"]):
-        raise ProviderCircuitOpen("Provider recovery probe is already in progress.", conf["probe_lease"])
+        raise ProviderCircuitOpen(
+            "Provider recovery probe is already in progress.", conf["probe_lease"]
+        )
     return failures_key, open_key, probe_key
 
 
@@ -76,8 +91,14 @@ def _mark_failure(provider, retry_delay=None, probe_keys=None):
         failures = cache.incr(failures_key)
         if failures >= conf["threshold"] or retry_delay is not None:
             cooldown = max(conf["cooldown"], retry_delay or 0)
-            cache.set(open_key, time.time() + cooldown, timeout=cooldown + conf["probe_lease"])
-            logger.warning("provider_circuit_open provider=%s retry_after_seconds=%s", str(provider).split(":", 1)[0], cooldown)
+            cache.set(
+                open_key, time.time() + cooldown, timeout=cooldown + conf["probe_lease"]
+            )
+            logger.warning(
+                "provider_circuit_open provider=%s retry_after_seconds=%s",
+                str(provider).split(":", 1)[0],
+                cooldown,
+            )
     except Exception:
         pass
 
@@ -100,7 +121,9 @@ def call(provider, operation):
     if isinstance(result, dict) and result.get("status") == "error":
         retry_delay = result.get("retry_after")
         try:
-            retry_delay = min(max(int(retry_delay), 0), 300) if retry_delay is not None else None
+            retry_delay = (
+                min(max(int(retry_delay), 0), 300) if retry_delay is not None else None
+            )
         except (TypeError, ValueError):
             retry_delay = None
         status_code = result.get("status_code")

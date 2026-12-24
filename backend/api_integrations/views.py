@@ -1,5 +1,5 @@
-from django.shortcuts import get_object_or_404
 from django.db import transaction
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import generics, status
@@ -154,8 +154,17 @@ class IntegrationConnectionListCreateView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
         region = request.data.get("region", "")
-        if not isinstance(region, str) or len(region) > 64 or (region and not all(ch.isalnum() or ch in "._-" for ch in region)):
-            return Response({"error": "region must be a provider region identifier of at most 64 characters."}, status=status.HTTP_400_BAD_REQUEST)
+        if (
+            not isinstance(region, str)
+            or len(region) > 64
+            or (region and not all(ch.isalnum() or ch in "._-" for ch in region))
+        ):
+            return Response(
+                {
+                    "error": "region must be a provider region identifier of at most 64 characters."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         expires_at = None
         if request.data.get("expires_at"):
             expiration_value = request.data["expires_at"]
@@ -201,11 +210,22 @@ class IntegrationConnectionListCreateView(APIView):
         integration.encrypted_auth_data = ""
         integration.save(update_fields=["encrypted_auth_data", "updated_at"])
         from authentication.audit_stream import append_event
-        append_event(event_type="integration.tool_policy_changed", action="tool_policy_configured",
-                     user=request.user, workspace_id=connection.workspace_id, provider=connection.provider,
-                     target_type="integration_connection", target_id=connection.pk,
-                     metadata={"allowed_tools": tools, "scopes": scopes, "rate_limit": rate_limit,
-                               "budget_limit": str(budget_limit) if budget_limit is not None else None})
+
+        append_event(
+            event_type="integration.tool_policy_changed",
+            action="tool_policy_configured",
+            user=request.user,
+            workspace_id=connection.workspace_id,
+            provider=connection.provider,
+            target_type="integration_connection",
+            target_id=connection.pk,
+            metadata={
+                "allowed_tools": tools,
+                "scopes": scopes,
+                "rate_limit": rate_limit,
+                "budget_limit": str(budget_limit) if budget_limit is not None else None,
+            },
+        )
         return Response(
             _serialize_connection(connection), status=status.HTTP_201_CREATED
         )
@@ -231,11 +251,17 @@ class IntegrationConnectionDetailView(APIView):
             )
         revoke_connection(connection)
         from authentication.audit_stream import append_event
-        append_event(event_type="integration.connection_revoked", action="connection_revoked",
-                     user=request.user, workspace_id=connection.workspace_id,
-                     provider=connection.provider,
-                     target_type="integration_connection", target_id=connection.pk,
-                     metadata={"provider": connection.provider})
+
+        append_event(
+            event_type="integration.connection_revoked",
+            action="connection_revoked",
+            user=request.user,
+            workspace_id=connection.workspace_id,
+            provider=connection.provider,
+            target_type="integration_connection",
+            target_id=connection.pk,
+            metadata={"provider": connection.provider},
+        )
         return Response({"status": "revoked", "id": str(connection.pk)})
 
     @transaction.atomic
@@ -261,11 +287,20 @@ class IntegrationConnectionDetailView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         from authentication.audit_stream import append_event
-        append_event(event_type="integration.key_rotated", action="connection_key_rotated",
-                     user=request.user, workspace_id=connection.workspace_id,
-                     provider=connection.provider,
-                     target_type="integration_connection", target_id=connection.pk,
-                     metadata={"provider": connection.provider, "key_id": connection.credential_key_id})
+
+        append_event(
+            event_type="integration.key_rotated",
+            action="connection_key_rotated",
+            user=request.user,
+            workspace_id=connection.workspace_id,
+            provider=connection.provider,
+            target_type="integration_connection",
+            target_id=connection.pk,
+            metadata={
+                "provider": connection.provider,
+                "key_id": connection.credential_key_id,
+            },
+        )
         return Response(_serialize_connection(connection))
 
 
@@ -275,9 +310,9 @@ def _serialize_connection(connection):
         "workspace_id": str(connection.workspace_id),
         "provider": connection.provider,
         "region": connection.region or None,
-        "integration_id": str(connection.integration_id)
-        if connection.integration_id
-        else None,
+        "integration_id": (
+            str(connection.integration_id) if connection.integration_id else None
+        ),
         "scopes": connection.scopes,
         "allowed_tools": connection.allowed_tools,
         "status": connection.status,
@@ -342,7 +377,9 @@ class APIIntegrationDetailView(generics.RetrieveUpdateDestroyAPIView):
         instance = self.get_object()
         if "authentication" in request.data:
             return Response(
-                {"error": "Replace credentials through the workspace connection manager."},
+                {
+                    "error": "Replace credentials through the workspace connection manager."
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         previous_connection = {
@@ -441,9 +478,11 @@ def test_integration_view(request, pk):
     return Response(
         {
             "success": result.get("status") == "success",
-            "message": "Connection test succeeded."
-            if result.get("status") == "success"
-            else "Connection test failed.",
+            "message": (
+                "Connection test succeeded."
+                if result.get("status") == "success"
+                else "Connection test failed."
+            ),
         }
     )
 

@@ -37,7 +37,8 @@ class PerformanceTrackingMiddleware(MiddlewareMixin):
             if "/agents/" in _route_template(request):
                 logger.info(
                     "agent_request_performance route=%s duration_ms=%.2f correlation_id=%s",
-                    _route_template(request), duration * 1000,
+                    _route_template(request),
+                    duration * 1000,
                     getattr(request, "request_id", "unknown"),
                 )
 

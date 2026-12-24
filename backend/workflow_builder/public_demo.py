@@ -8,7 +8,11 @@ from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
-from .document_workflow import SAMPLE_INVOICE, document_workflow_template, process_document
+from .document_workflow import (
+    SAMPLE_INVOICE,
+    document_workflow_template,
+    process_document,
+)
 
 
 class PublicDocumentDemoThrottle(AnonRateThrottle):
@@ -30,7 +34,10 @@ class PublicDocumentDemoView(APIView):
     def get(self, request):
         if not getattr(settings, "PUBLIC_DOCUMENT_DEMO_ENABLED", True):
             return Response(
-                {"available": False, "message": "The sample demo is temporarily unavailable. You can still explore the product overview."},
+                {
+                    "available": False,
+                    "message": "The sample demo is temporarily unavailable. You can still explore the product overview.",
+                },
                 status=503,
             )
         try:
@@ -39,7 +46,10 @@ class PublicDocumentDemoView(APIView):
             )
         except Exception:  # noqa: BLE001
             return Response(
-                {"available": False, "message": "The sample workflow could not run. No successful result is available right now."},
+                {
+                    "available": False,
+                    "message": "The sample workflow could not run. No successful result is available right now.",
+                },
                 status=503,
             )
 
@@ -48,7 +58,11 @@ class PublicDocumentDemoView(APIView):
             {
                 "available": True,
                 "demo": True,
-                "fixture": {"filename": "sample-invoice.txt", "synthetic": True, "sha256": digest},
+                "fixture": {
+                    "filename": "sample-invoice.txt",
+                    "synthetic": True,
+                    "sha256": digest,
+                },
                 "run": {
                     "status": "completed" if text_available else "failed",
                     "result_status": result_status,
@@ -61,8 +75,14 @@ class PublicDocumentDemoView(APIView):
                 },
                 "steps": [
                     {"id": "intake", "status": "completed"},
-                    {"id": "local_parse", "status": "completed" if text_available else "failed"},
-                    {"id": "field_review", "status": "available" if text_available else "blocked"},
+                    {
+                        "id": "local_parse",
+                        "status": "completed" if text_available else "failed",
+                    },
+                    {
+                        "id": "field_review",
+                        "status": "available" if text_available else "blocked",
+                    },
                     {"id": "mock_export", "status": "preview_only"},
                 ],
                 "action_impact": {

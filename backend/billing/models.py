@@ -18,21 +18,6 @@ class ImmutableUsageManager(models.Manager.from_queryset(ImmutableUsageQuerySet)
     pass
 
 
-class ImmutableUsageQuerySet(models.QuerySet):
-    def update(self, **kwargs):
-        raise ValueError("UsageLedger rows are immutable.")
-
-    def delete(self):
-        raise ValueError("UsageLedger rows are immutable.")
-
-    def _raw_delete(self, using):
-        raise ValueError("UsageLedger rows are immutable.")
-
-
-class ImmutableUsageManager(models.Manager.from_queryset(ImmutableUsageQuerySet)):
-    pass
-
-
 class MonthlyUsage(models.Model):
     """Durable monthly message usage for a workspace."""
 
@@ -104,7 +89,11 @@ class Invoice(models.Model):
 class UsageCounter(models.Model):
     """Mutable atomic quota projection; UsageLedger remains the audit source."""
 
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="usage_counters")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="usage_counters",
+    )
     period = models.DateField()
     run_count = models.PositiveBigIntegerField(default=0)
     tool_invocations = models.PositiveBigIntegerField(default=0)
@@ -114,29 +103,47 @@ class UsageCounter(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["workspace", "period"], name="unique_usage_counter_period")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "period"], name="unique_usage_counter_period"
+            )
+        ]
 
 
 class WorkspaceQuota(models.Model):
-    workspace = models.OneToOneField("authentication.Workspace", on_delete=models.CASCADE, related_name="quota_state")
+    workspace = models.OneToOneField(
+        "authentication.Workspace", on_delete=models.CASCADE, related_name="quota_state"
+    )
     active_runs = models.PositiveIntegerField(default=0)
     storage_bytes = models.PositiveBigIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
 
 
 class ActiveRunReservation(models.Model):
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="active_run_reservations")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="active_run_reservations",
+    )
     run_id = models.UUIDField()
     status = models.CharField(max_length=16, default="active")
     created_at = models.DateTimeField(auto_now_add=True)
     released_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["workspace", "run_id"], name="unique_workspace_run_reservation")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "run_id"], name="unique_workspace_run_reservation"
+            )
+        ]
 
 
 class UsageReservation(models.Model):
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.CASCADE, related_name="usage_reservations")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.CASCADE,
+        related_name="usage_reservations",
+    )
     reservation_key = models.CharField(max_length=255, unique=True)
     quantity = models.PositiveBigIntegerField()
     period = models.DateField()
@@ -150,11 +157,25 @@ class UsageReservation(models.Model):
 class UsageLedger(models.Model):
     """Append-only, idempotent measured usage event."""
 
-    UNITS = [(value, value.replace("_", " ").title()) for value in (
-        "run", "tool_invocation", "ai_token", "storage_byte", "seat", "message", "replay", "comparison"
-    )]
+    UNITS = [
+        (value, value.replace("_", " ").title())
+        for value in (
+            "run",
+            "tool_invocation",
+            "ai_token",
+            "storage_byte",
+            "seat",
+            "message",
+            "replay",
+            "comparison",
+        )
+    ]
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    workspace = models.ForeignKey("authentication.Workspace", on_delete=models.PROTECT, related_name="usage_ledger")
+    workspace = models.ForeignKey(
+        "authentication.Workspace",
+        on_delete=models.PROTECT,
+        related_name="usage_ledger",
+    )
     event_key = models.CharField(max_length=255)
     run_id = models.UUIDField(null=True, blank=True, db_index=True)
     step_id = models.CharField(max_length=255, blank=True)
@@ -167,10 +188,13 @@ class UsageLedger(models.Model):
     metadata = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     objects = ImmutableUsageManager()
-    objects = ImmutableUsageManager()
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["workspace", "event_key"], name="unique_usage_event_key")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "event_key"], name="unique_usage_event_key"
+            )
+        ]
         ordering = ["-created_at"]
 
     def save(self, *args, **kwargs):
