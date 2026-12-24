@@ -495,16 +495,14 @@ class AnalyticsDashboard:
         if not user_id:
             return {}
 
-        user_query = Q(created_at__gte=since_date)
-
         # User sessions
-        sessions = Session.objects.filter(user_id=user_id, **user_query.children[0])
+        sessions = Session.objects.filter(user_id=user_id, created_at__gte=since_date)
 
         # User messages
-        messages = Message.objects.filter(sender_id=user_id, **user_query.children[0])
+        messages = Message.objects.filter(sender_id=user_id, created_at__gte=since_date)
 
         # User tasks
-        tasks = Task.objects.filter(created_by_id=user_id, **user_query.children[0])
+        tasks = Task.objects.filter(created_by_id=user_id, created_at__gte=since_date)
 
         # Aggregate daily and hourly activity without issuing one query per bucket.
         daily_activity = {}

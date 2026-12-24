@@ -21,9 +21,13 @@ User = get_user_model()
 class JWTService:
     """Service for JWT token management"""
 
-    # JWT Configuration
-    SECRET_KEY = getattr(
-        settings, "JWT_SECRET_KEY", os.getenv("JWT_SECRET_KEY", settings.SECRET_KEY)
+    # JWT Configuration (align with settings.JWT_SECRET used by token_service)
+    SECRET_KEY = (
+        getattr(settings, "JWT_SECRET", None)
+        or getattr(settings, "JWT_SECRET_KEY", None)
+        or os.getenv("JWT_SECRET")
+        or os.getenv("JWT_SECRET_KEY")
+        or settings.SECRET_KEY
     )
     ALGORITHM = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES = 60  # 1 hour
